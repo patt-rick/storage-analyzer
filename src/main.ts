@@ -68,7 +68,9 @@ async function runScan(target: string) {
         ? `${summary.inaccessible} folders inaccessible<br>`
         : "") +
       `Drive: ${humanSize(summary.drive_free)} free / ${humanSize(summary.drive_total)}`;
-    await refreshViews();
+    // Tree/treemap are per-folder; largest-files and by-type are whole-scan
+    // totals that never change after a scan, so compute them once here.
+    await Promise.all([refreshViews(), renderGlobalPanels()]);
   } catch (e) {
     $("progress-text").textContent = `Error: ${e}`;
   } finally {
@@ -83,6 +85,7 @@ export async function navigateTo(path: string) {
   await refreshViews();
 }
 
+// Per-folder views, refreshed on every navigation.
 async function refreshViews() {
   renderBreadcrumb();
   const [children, treemap] = await Promise.all([
@@ -91,8 +94,16 @@ async function refreshViews() {
   ]);
   renderTree(children);
   renderTreemap(treemap);
-  renderLargest(await api.getLargestFiles(50));
-  renderByType(await api.getTypeBreakdown());
+}
+
+// Whole-scan panels, computed once per scan.
+async function renderGlobalPanels() {
+  const [largest, byType] = await Promise.all([
+    api.getLargestFiles(50),
+    api.getTypeBreakdown(),
+  ]);
+  renderLargest(largest);
+  renderByType(byType);
 }
 
 function renderBreadcrumb() {

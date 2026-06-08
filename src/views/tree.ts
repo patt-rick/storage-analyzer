@@ -3,6 +3,10 @@ import { openInExplorer } from "../api";
 import { humanSize, percent } from "../format";
 import { navigateTo } from "../main";
 
+// Children arrive sorted largest-first; rendering more than this into the DOM
+// hurts responsiveness and the tail is negligible by size anyway.
+const MAX_ROWS = 500;
+
 export function renderTree(children: NodeView[]) {
   const host = document.getElementById("tree")!;
   host.innerHTML = "";
@@ -11,8 +15,9 @@ export function renderTree(children: NodeView[]) {
     return;
   }
   const max = children.reduce((m, c) => Math.max(m, c.size), 0);
+  const shown = children.slice(0, MAX_ROWS);
 
-  for (const c of children) {
+  for (const c of shown) {
     const drillable = c.is_dir && c.child_count > 0;
     const row = document.createElement("div");
     row.className = drillable ? "row clickable" : "row";
@@ -28,6 +33,14 @@ export function renderTree(children: NodeView[]) {
       openInExplorer(c.path);
     });
     host.appendChild(row);
+  }
+
+  const hidden = children.length - shown.length;
+  if (hidden > 0) {
+    const more = document.createElement("div");
+    more.className = "row";
+    more.innerHTML = `<div class="name">…and ${hidden.toLocaleString()} smaller items</div>`;
+    host.appendChild(more);
   }
 }
 

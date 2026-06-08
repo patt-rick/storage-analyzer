@@ -13,6 +13,8 @@ interface Rect {
 let layout: Rect[] = [];
 let canvas: HTMLCanvasElement;
 
+const MAX_TILES = 150;
+
 const PALETTE = [
   "#7c6cff",
   "#ff6c8c",
@@ -33,7 +35,9 @@ export function renderTreemap(items: TreemapItem[]) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, rect.width, rect.height);
 
-  const data = items.filter((i) => i.size > 0);
+  // Items arrive sorted largest-first. Past ~150 rectangles the rest render as
+  // sub-pixel slivers, so cap the layout for both clarity and speed.
+  const data = items.filter((i) => i.size > 0).slice(0, MAX_TILES);
   layout = squarify(data, { x: 0, y: 0, w: rect.width, h: rect.height });
 
   layout.forEach((r, i) => {
