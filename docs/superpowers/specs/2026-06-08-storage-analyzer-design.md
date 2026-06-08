@@ -31,8 +31,12 @@ Out of scope:
 - **Tauri 2.x** (CLI ~2.11). Desktop shell, Rust backend, webview frontend.
 - **Frontend:** vanilla TypeScript + Vite. No UI framework — keeps it light and
   fast.
-- **Scanning:** [`jwalk`](https://crates.io/crates/jwalk) for parallel directory
-  walking (~4× faster than `walkdir` for sorted results with metadata).
+- **Scanning:** a `rayon`-based parallel recursive walk that builds the nested
+  size tree directly, with lock-free `AtomicU64` progress counters. (Chosen over
+  `jwalk` because we need a nested tree with bottom-up sizes, not a flat stream;
+  recursive-with-rayon gives the same parallelism with simpler tree construction.)
+- **Drive info:** [`sysinfo`](https://crates.io/crates/sysinfo) for per-drive
+  total/free space.
 - **Treemap:** hand-rolled squarified-treemap layout rendered to an HTML
   `<canvas>`. Canvas handles thousands of rectangles smoothly where SVG/DOM does
   not.
