@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Storage Analyzer</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <h1>Storage Analyzer</h1>
+        <label for="drive-select">Drive</label>
+        <select id="drive-select"></select>
+        <button id="pick-folder">Choose folder…</button>
+        <button id="scan-btn">Scan</button>
+        <div id="progress" hidden>
+          <div class="bar"><div id="bar-fill"></div></div>
+          <div id="progress-text"></div>
+        </div>
+        <div id="summary"></div>
+      </aside>
+      <main id="content">
+        <nav id="breadcrumb"></nav>
+        <section id="tree-panel"><div id="tree"></div></section>
+        <section id="treemap-panel"><canvas id="treemap"></canvas></section>
+        <section id="extras">
+          <div class="tabs">
+            <button data-tab="largest" class="active">Largest files</button>
+            <button data-tab="bytype">By type</button>
+          </div>
+          <div id="tab-largest" class="tabpane"></div>
+          <div id="tab-bytype" class="tabpane" hidden></div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,164 @@
+:root {
+  --bg: #1e1e2e;
+  --panel: #262638;
+  --accent: #7c6cff;
+  --text: #e6e6f0;
+  --muted: #9a9ab0;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+#app {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  height: 100vh;
+}
+#sidebar {
+  background: var(--panel);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#sidebar h1 {
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+#sidebar label {
+  font-size: 12px;
+  color: var(--muted);
+}
+select,
+button {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #3a3a52;
+  background: #2f2f44;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#scan-btn {
+  background: var(--accent);
+  border: none;
+  font-weight: 600;
+}
+.bar {
+  height: 8px;
+  background: #3a3a52;
+  border-radius: 4px;
+  overflow: hidden;
+}
+#bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.1s;
+}
+#progress-text {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+#summary {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+  line-height: 1.6;
+}
+#content {
+  display: grid;
+  grid-template-rows: auto 1fr 280px auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  gap: 10px;
+}
+#breadcrumb {
+  font-size: 13px;
+  color: var(--muted);
+  word-break: break-all;
+}
+#breadcrumb span {
+  cursor: pointer;
+}
+#breadcrumb span:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+#tree-panel {
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 10px;
+  min-height: 0;
+}
+.row {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  align-items: center;
+  padding: 6px 12px;
+  cursor: default;
+  position: relative;
+}
+.row.clickable {
+  cursor: pointer;
+}
+.row:hover {
+  background: #2f2f44;
+}
+.row .name {
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .size {
+  text-align: right;
+  color: var(--muted);
+  z-index: 1;
+}
+.row .fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(124, 108, 255, 0.18);
+}
+#treemap-panel {
+  background: var(--panel);
+  border-radius: 10px;
+  overflow: hidden;
+  min-height: 0;
+}
+#treemap {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.tabs button.active {
+  background: var(--accent);
+  border: none;
+}
+.tabpane {
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 8px;
+  max-height: 200px;
+  overflow: auto;
+}
