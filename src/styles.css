@@ -1,116 +1,164 @@
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.typescript:hover {
-  filter: drop-shadow(0 0 2em #2d79c7);
-}
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
+  --bg: #1e1e2e;
+  --panel: #262638;
+  --accent: #7c6cff;
+  --text: #e6e6f0;
+  --muted: #9a9ab0;
 }
-
-.container {
+* {
+  box-sizing: border-box;
+}
+body {
   margin: 0;
-  padding-top: 10vh;
+  font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+#app {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  height: 100vh;
+}
+#sidebar {
+  background: var(--panel);
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  text-align: center;
+  gap: 10px;
 }
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
+#sidebar h1 {
+  font-size: 18px;
+  margin: 0 0 8px;
 }
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
+#sidebar label {
+  font-size: 12px;
+  color: var(--muted);
 }
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
+select,
 button {
+  padding: 8px;
   border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
+  border: 1px solid #3a3a52;
+  background: #2f2f44;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
 }
-
-button {
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#scan-btn {
+  background: var(--accent);
+  border: none;
+  font-weight: 600;
+}
+.bar {
+  height: 8px;
+  background: #3a3a52;
+  border-radius: 4px;
+  overflow: hidden;
+}
+#bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.1s;
+}
+#progress-text {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+#summary {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+  line-height: 1.6;
+}
+#content {
+  display: grid;
+  grid-template-rows: auto 1fr 280px auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  gap: 10px;
+}
+#breadcrumb {
+  font-size: 13px;
+  color: var(--muted);
+  word-break: break-all;
+}
+#breadcrumb span {
   cursor: pointer;
 }
-
-button:hover {
-  border-color: #396cd8;
+#breadcrumb span:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
+#tree-panel {
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 10px;
+  min-height: 0;
 }
-
-input,
-button {
-  outline: none;
+.row {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  align-items: center;
+  padding: 6px 12px;
+  cursor: default;
+  position: relative;
 }
-
-#greet-input {
-  margin-right: 5px;
+.row.clickable {
+  cursor: pointer;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-  button:active {
-    background-color: #0f0f0f69;
-  }
+.row:hover {
+  background: #2f2f44;
+}
+.row .name {
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .size {
+  text-align: right;
+  color: var(--muted);
+  z-index: 1;
+}
+.row .fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(124, 108, 255, 0.18);
+}
+#treemap-panel {
+  background: var(--panel);
+  border-radius: 10px;
+  overflow: hidden;
+  min-height: 0;
+}
+#treemap {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.tabs button.active {
+  background: var(--accent);
+  border: none;
+}
+.tabpane {
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 8px;
+  max-height: 200px;
+  overflow: auto;
 }
