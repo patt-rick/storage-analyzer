@@ -2,6 +2,7 @@
 //! sizes. Symlinks/junctions are not followed. Inaccessible dirs are skipped
 //! and counted. Progress is tracked via lock-free atomics.
 
+use std::fs::DirEntry;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,6 +19,10 @@ pub struct Progress {
 
 /// Build the tree rooted at `path`. Returns None if `path` itself can't be
 /// stat-ed or is a symlink.
+///
+/// The root must be stat-ed directly; everything below it is reached through
+/// `read_dir`, whose `DirEntry`s already carry file type and size (cached by the
+/// OS directory enumeration on Windows), so we never re-`stat` per entry.
 pub fn build_tree(path: &Path, progress: &Progress) -> Option<FileNode> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let ft = meta.file_type();
@@ -44,34 +49,82 @@ pub fn build_tree(path: &Path, progress: &Progress) -> Option<FileNode> {
     }
 
     if ft.is_dir() {
-        let entries: Vec<std::path::PathBuf> = match std::fs::read_dir(path) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
-            Err(_) => {
-                progress.inaccessible.fetch_add(1, Ordering::Relaxed);
-                return Some(FileNode {
-                    name,
-                    size: 0,
-                    is_dir: true,
-                    children: vec![],
-                });
-            }
-        };
+        return Some(build_dir(path, name, progress));
+    }
 
-        let mut children: Vec<FileNode> = entries
-            .par_iter()
-            .filter_map(|child| build_tree(child, progress))
-            .collect();
+    None
+}
 
-        children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-        let size = children.iter().map(|c| c.size).sum();
+/// Build a directory node from its path, reusing `read_dir` entry metadata.
+fn build_dir(path: &Path, name: String, progress: &Progress) -> FileNode {
+    let entries: Vec<DirEntry> = match std::fs::read_dir(path) {
+        Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
+        Err(_) => {
+            progress.inaccessible.fetch_add(1, Ordering::Relaxed);
+            return FileNode {
+                name,
+                size: 0,
+                is_dir: true,
+                children: vec![],
+            };
+        }
+    };
+
+    let mut children: Vec<FileNode> = entries
+        .par_iter()
+        .filter_map(|e| node_from_entry(e, progress))
+        .collect();
+
+    children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    let size = children.iter().map(|c| c.size).sum();
+
+    // Batch progress for this directory's *direct* files into a single atomic
+    // update each (nested files are counted by their own `build_dir`), turning
+    // O(files) atomic ops into O(directories).
+    let mut direct_files = 0u64;
+    let mut direct_bytes = 0u64;
+    for c in &children {
+        if !c.is_dir {
+            direct_files += 1;
+            direct_bytes += c.size;
+        }
+    }
+    if direct_files > 0 {
+        progress.files.fetch_add(direct_files, Ordering::Relaxed);
+        progress.bytes.fetch_add(direct_bytes, Ordering::Relaxed);
+    }
+
+    FileNode {
+        name,
+        size,
+        is_dir: true,
+        children,
+    }
+}
+
+/// Build a node from a `read_dir` entry, using its cached type/metadata.
+fn node_from_entry(entry: &DirEntry, progress: &Progress) -> Option<FileNode> {
+    let ft = entry.file_type().ok()?;
+    if ft.is_symlink() {
+        return None; // never follow symlinks/junctions
+    }
+    let name = entry.file_name().to_string_lossy().into_owned();
+
+    if ft.is_dir() {
+        return Some(build_dir(&entry.path(), name, progress));
+    }
+    if ft.is_file() {
+        // `DirEntry::metadata` does not traverse symlinks and is served from the
+        // enumeration cache on Windows (no extra syscall). Progress is added in
+        // bulk by the parent `build_dir`, not here.
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         return Some(FileNode {
             name,
             size,
-            is_dir: true,
-            children,
+            is_dir: false,
+            children: vec![],
         });
     }
-
     None
 }
 

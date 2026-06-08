@@ -1,5 +1,7 @@
 //! Pure read queries over a scanned FileNode tree.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
 
 use crate::categories::categorize;
@@ -52,25 +54,82 @@ pub fn treemap_of(node: &FileNode, node_path: &Path) -> Vec<TreemapItem> {
 }
 
 /// Top-`limit` largest files anywhere under `node`.
+///
+/// Keeps only a bounded min-heap of the `limit` largest seen so far (O(n log
+/// limit) time, O(limit) space) instead of materializing every file, and reuses
+/// one `PathBuf` across the walk so only the qualifying files pay a string
+/// allocation.
 pub fn largest_files(node: &FileNode, node_path: &Path, limit: usize) -> Vec<FileView> {
-    let mut acc: Vec<FileView> = Vec::new();
-    collect_files(node, node_path, &mut acc);
-    acc.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-    acc.truncate(limit);
-    acc
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut heap: BinaryHeap<Reverse<HeapItem>> = BinaryHeap::with_capacity(limit + 1);
+    let mut path = node_path.to_path_buf();
+    collect_into_heap(node, &mut path, limit, &mut heap);
+
+    let mut out: Vec<FileView> = heap
+        .into_iter()
+        .map(|Reverse(h)| FileView {
+            name: h.name,
+            path: h.path,
+            size: h.size,
+        })
+        .collect();
+    out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    out
 }
 
-fn collect_files(node: &FileNode, path: &Path, acc: &mut Vec<FileView>) {
+/// Heap payload. Ordered by size only (ties broken by path for determinism).
+struct HeapItem {
+    size: u64,
+    name: String,
+    path: String,
+}
+impl PartialEq for HeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && self.path == other.path
+    }
+}
+impl Eq for HeapItem {}
+impl PartialOrd for HeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for HeapItem {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.size
+            .cmp(&other.size)
+            .then_with(|| self.path.cmp(&other.path))
+    }
+}
+
+fn collect_into_heap(
+    node: &FileNode,
+    path: &mut PathBuf,
+    limit: usize,
+    heap: &mut BinaryHeap<Reverse<HeapItem>>,
+) {
     if node.is_dir {
         for c in &node.children {
-            collect_files(c, &path.join(&c.name), acc);
+            path.push(&c.name);
+            collect_into_heap(c, path, limit, heap);
+            path.pop();
         }
     } else {
-        acc.push(FileView {
-            name: node.name.clone(),
-            path: path.to_string_lossy().into_owned(),
-            size: node.size,
-        });
+        // `path` already includes this file's name (pushed by the parent).
+        let smallest_kept = heap.peek().map(|Reverse(h)| h.size);
+        let qualifies = heap.len() < limit || Some(node.size) > smallest_kept;
+        if qualifies {
+            if heap.len() == limit {
+                heap.pop();
+            }
+            heap.push(Reverse(HeapItem {
+                size: node.size,
+                name: node.name.clone(),
+                path: path.to_string_lossy().into_owned(),
+            }));
+        }
     }
 }
 
@@ -150,6 +209,22 @@ mod tests {
         assert_eq!(got[0].size, 1000);
         assert_eq!(got[1].name, "song.mp3");
         assert!(got[0].path.replace('\\', "/").ends_with("root/movie.mp4"));
+    }
+
+    #[test]
+    fn largest_files_limit_exceeds_count_returns_all_sorted() {
+        let root = fixture();
+        let got = largest_files(&root, Path::new("C:/root"), 100);
+        // 4 files total: movie.mp4, song.mp3, a.pdf, b.pdf
+        assert_eq!(got.len(), 4);
+        let sizes: Vec<u64> = got.iter().map(|f| f.size).collect();
+        assert_eq!(sizes, vec![1000, 300, 200, 50]);
+    }
+
+    #[test]
+    fn largest_files_zero_limit_is_empty() {
+        let root = fixture();
+        assert!(largest_files(&root, Path::new("C:/root"), 0).is_empty());
     }
 
     #[test]
