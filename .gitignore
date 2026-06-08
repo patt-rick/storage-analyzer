@@ -6,6 +6,7 @@ dist/
 # Rust / Tauri
 src-tauri/target/
 target/
+src-tauri/gen/schemas/
 
 # OS / editor
 .DS_Store
