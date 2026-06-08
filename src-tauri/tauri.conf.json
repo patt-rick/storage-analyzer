@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "app",
+  "productName": "Storage Analyzer",
   "version": "0.1.0",
   "identifier": "com.storageanalyzer.app",
   "build": {
@@ -13,9 +13,11 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "app",
-        "width": 800,
-        "height": 600
+        "title": "Storage Analyzer",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 560
       }
     ],
     "security": {
