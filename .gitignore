@@ -1,0 +1,12 @@
+# Node / frontend
+node_modules/
+dist/
+.vite/
+
+# Rust / Tauri
+src-tauri/target/
+target/
+
+# OS / editor
+.DS_Store
+Thumbs.db
