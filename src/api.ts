@@ -11,6 +11,7 @@ export interface ScanSummary {
   total_bytes: number;
   item_count: number;
   inaccessible: number;
+  excluded: number;
   drive_total: number;
   drive_free: number;
 }
@@ -41,11 +42,13 @@ export interface ScanProgress {
   files: number;
   bytes: number;
   inaccessible: number;
+  excluded: number;
   done: boolean;
 }
 
 export const listDrives = () => invoke<DriveInfo[]>("list_drives");
-export const scan = (path: string) => invoke<ScanSummary>("scan", { path });
+export const scan = (path: string, excludes: string[] = []) =>
+  invoke<ScanSummary>("scan", { path, excludes });
 export const getChildren = (path: string) =>
   invoke<NodeView[]>("get_children", { path });
 export const getTreemap = (path: string) =>

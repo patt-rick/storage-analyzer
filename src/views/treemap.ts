@@ -15,14 +15,15 @@ let canvas: HTMLCanvasElement;
 
 const MAX_TILES = 150;
 
+// Muted Discord-style palette — saturated enough to read, never neon-bright.
 const PALETTE = [
-  "#7c6cff",
-  "#ff6c8c",
-  "#6cffb0",
-  "#ffd16c",
-  "#6cc6ff",
-  "#c66cff",
-  "#ff9a6c",
+  "#5865f2", // blurple
+  "#3ba55c", // green
+  "#e0a23c", // amber
+  "#4a9eda", // blue
+  "#b06fd6", // purple
+  "#d96f6f", // coral
+  "#58b9b0", // teal
 ];
 
 export function renderTreemap(items: TreemapItem[]) {
@@ -43,20 +44,25 @@ export function renderTreemap(items: TreemapItem[]) {
   layout.forEach((r, i) => {
     ctx.fillStyle = PALETTE[i % PALETTE.length];
     ctx.fillRect(r.x, r.y, r.w, r.h);
-    ctx.strokeStyle = "rgba(0,0,0,.35)";
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    // Seams in the panel color so tiles read as inset cards.
+    ctx.strokeStyle = "rgba(43,45,49,.85)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
     if (r.w > 46 && r.h > 18) {
-      ctx.fillStyle = "rgba(0,0,0,.8)";
-      ctx.font = "11px system-ui";
-      ctx.fillText(clip(r.item.name, r.w), r.x + 4, r.y + 13, r.w - 6);
-      if (r.h > 32)
-        ctx.fillText(humanSize(r.item.size), r.x + 4, r.y + 26, r.w - 6);
+      ctx.fillStyle = "rgba(255,255,255,.95)";
+      ctx.font =
+        '600 11px "gg sans", "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(clip(r.item.name, r.w), r.x + 5, r.y + 14, r.w - 8);
+      if (r.h > 32) {
+        ctx.fillStyle = "rgba(255,255,255,.7)";
+        ctx.fillText(humanSize(r.item.size), r.x + 5, r.y + 27, r.w - 8);
+      }
     }
   });
 
   if (layout.length === 0) {
-    ctx.fillStyle = "#9a9ab0";
-    ctx.font = "13px system-ui";
+    ctx.fillStyle = "#949ba4";
+    ctx.font = '13px "gg sans", "Segoe UI", system-ui, sans-serif';
     ctx.fillText("Nothing to display", 12, 24);
   }
 

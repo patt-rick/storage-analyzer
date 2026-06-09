@@ -51,6 +51,7 @@ pub struct ScanSummary {
     pub total_bytes: u64,
     pub item_count: u64,
     pub inaccessible: u64,
+    pub excluded: u64,
     pub drive_total: u64,
     pub drive_free: u64,
 }

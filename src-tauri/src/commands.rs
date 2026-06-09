@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{Emitter, State};
 
 use crate::drives::DriveInfo;
+use crate::exclude::Excluder;
 use crate::model::{CategoryUsage, FileNode, FileView, NodeView, ScanSummary, TreemapItem};
 use crate::scan::{build_tree, Progress};
 use crate::queries;
@@ -27,6 +28,7 @@ struct ScanProgressEvent {
     files: u64,
     bytes: u64,
     inaccessible: u64,
+    excluded: u64,
     done: bool,
 }
 
@@ -35,6 +37,7 @@ pub async fn scan(
     app: tauri::AppHandle,
     state: State<'_, SharedScan>,
     path: String,
+    excludes: Option<Vec<String>>,
 ) -> Result<ScanSummary, String> {
     let root_path = PathBuf::from(&path);
     if !root_path.exists() {
@@ -43,6 +46,8 @@ pub async fn scan(
 
     // Drive total/free for the volume containing `path`.
     let (drive_total, drive_free) = crate::drives::space_for_path(&root_path);
+
+    let excluder = Excluder::new(&excludes.unwrap_or_default());
 
     // Run the (blocking, CPU/IO heavy) scan off the async runtime thread.
     let scan_path = root_path.clone();
@@ -63,6 +68,7 @@ pub async fn scan(
                         files: p2.files.load(Ordering::Relaxed),
                         bytes: p2.bytes.load(Ordering::Relaxed),
                         inaccessible: p2.inaccessible.load(Ordering::Relaxed),
+                        excluded: p2.excluded.load(Ordering::Relaxed),
                         done: false,
                     },
                 );
@@ -70,13 +76,14 @@ pub async fn scan(
             }
         });
 
-        let tree = build_tree(&scan_path, &progress);
+        let tree = build_tree(&scan_path, &excluder, &progress);
         done.store(true, Ordering::Relaxed);
         let _ = emitter.join();
 
         let files = progress.files.load(Ordering::Relaxed);
         let bytes = progress.bytes.load(Ordering::Relaxed);
         let inaccessible = progress.inaccessible.load(Ordering::Relaxed);
+        let excluded = progress.excluded.load(Ordering::Relaxed);
 
         // Final progress event.
         let _ = app_for_thread.emit(
@@ -85,16 +92,17 @@ pub async fn scan(
                 files,
                 bytes,
                 inaccessible,
+                excluded,
                 done: true,
             },
         );
 
-        (tree, files, bytes, inaccessible)
+        (tree, files, bytes, inaccessible, excluded)
     })
     .await
     .map_err(|e| format!("scan task failed: {e}"))?;
 
-    let (tree, item_count, total_bytes, inaccessible) = result;
+    let (tree, item_count, total_bytes, inaccessible, excluded) = result;
     let tree = tree.ok_or_else(|| "Could not read the selected path".to_string())?;
 
     let summary = ScanSummary {
@@ -102,6 +110,7 @@ pub async fn scan(
         total_bytes,
         item_count,
         inaccessible,
+        excluded,
         drive_total,
         drive_free,
     };

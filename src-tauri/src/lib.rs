@@ -1,6 +1,7 @@
 mod categories;
 mod commands;
 mod drives;
+mod exclude;
 mod model;
 mod queries;
 mod scan;

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
+use crate::exclude::Excluder;
 use crate::model::FileNode;
 
 #[derive(Default)]
@@ -15,6 +16,7 @@ pub struct Progress {
     pub files: AtomicU64,
     pub bytes: AtomicU64,
     pub inaccessible: AtomicU64,
+    pub excluded: AtomicU64,
 }
 
 /// Build the tree rooted at `path`. Returns None if `path` itself can't be
@@ -23,7 +25,10 @@ pub struct Progress {
 /// The root must be stat-ed directly; everything below it is reached through
 /// `read_dir`, whose `DirEntry`s already carry file type and size (cached by the
 /// OS directory enumeration on Windows), so we never re-`stat` per entry.
-pub fn build_tree(path: &Path, progress: &Progress) -> Option<FileNode> {
+///
+/// `excluder` skips matching entries *beneath* the root; the root itself is
+/// always scanned (the user chose it explicitly).
+pub fn build_tree(path: &Path, excluder: &Excluder, progress: &Progress) -> Option<FileNode> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let ft = meta.file_type();
 
@@ -49,14 +54,14 @@ pub fn build_tree(path: &Path, progress: &Progress) -> Option<FileNode> {
     }
 
     if ft.is_dir() {
-        return Some(build_dir(path, name, progress));
+        return Some(build_dir(path, name, excluder, progress));
     }
 
     None
 }
 
 /// Build a directory node from its path, reusing `read_dir` entry metadata.
-fn build_dir(path: &Path, name: String, progress: &Progress) -> FileNode {
+fn build_dir(path: &Path, name: String, excluder: &Excluder, progress: &Progress) -> FileNode {
     let entries: Vec<DirEntry> = match std::fs::read_dir(path) {
         Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
         Err(_) => {
@@ -72,7 +77,7 @@ fn build_dir(path: &Path, name: String, progress: &Progress) -> FileNode {
 
     let mut children: Vec<FileNode> = entries
         .par_iter()
-        .filter_map(|e| node_from_entry(e, progress))
+        .filter_map(|e| node_from_entry(e, excluder, progress))
         .collect();
 
     children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
@@ -103,15 +108,20 @@ fn build_dir(path: &Path, name: String, progress: &Progress) -> FileNode {
 }
 
 /// Build a node from a `read_dir` entry, using its cached type/metadata.
-fn node_from_entry(entry: &DirEntry, progress: &Progress) -> Option<FileNode> {
+fn node_from_entry(entry: &DirEntry, excluder: &Excluder, progress: &Progress) -> Option<FileNode> {
     let ft = entry.file_type().ok()?;
     if ft.is_symlink() {
         return None; // never follow symlinks/junctions
     }
     let name = entry.file_name().to_string_lossy().into_owned();
 
+    if excluder.matches(&name) {
+        progress.excluded.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+
     if ft.is_dir() {
-        return Some(build_dir(&entry.path(), name, progress));
+        return Some(build_dir(&entry.path(), name, excluder, progress));
     }
     if ft.is_file() {
         // `DirEntry::metadata` does not traverse symlinks and is served from the
@@ -147,7 +157,7 @@ mod tests {
         write(&dir.join("sub").join("c.txt"), 50);
 
         let progress = Progress::default();
-        let tree = build_tree(&dir, &progress).unwrap();
+        let tree = build_tree(&dir, &Excluder::default(), &progress).unwrap();
 
         assert!(tree.is_dir);
         assert_eq!(tree.size, 450); // 100 + 300 + 50
@@ -170,10 +180,33 @@ mod tests {
         write(&f, 42);
 
         let progress = Progress::default();
-        let tree = build_tree(&f, &progress).unwrap();
+        let tree = build_tree(&f, &Excluder::default(), &progress).unwrap();
         assert!(!tree.is_dir);
         assert_eq!(tree.size, 42);
         assert!(tree.children.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn excludes_matching_entries() {
+        let dir = std::env::temp_dir().join("sa_test_exclude");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        write(&dir.join("keep.txt"), 100);
+        write(&dir.join("scratch.tmp"), 70);
+        write(&dir.join("node_modules").join("dep.js"), 500);
+
+        let progress = Progress::default();
+        let excluder = Excluder::new(&["node_modules".into(), "*.tmp".into()]);
+        let tree = build_tree(&dir, &excluder, &progress).unwrap();
+
+        // Only keep.txt survives; node_modules and scratch.tmp are skipped.
+        assert_eq!(tree.size, 100);
+        assert_eq!(tree.children.len(), 1);
+        assert_eq!(tree.children[0].name, "keep.txt");
+        assert_eq!(progress.excluded.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files.load(Ordering::Relaxed), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

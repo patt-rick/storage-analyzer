@@ -1,5 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as api from "./api";
+import type { DriveInfo } from "./api";
 import { app } from "./state";
 import { humanSize } from "./format";
 import { renderTree } from "./views/tree";
@@ -8,34 +10,141 @@ import { renderLargest } from "./views/largest";
 import { renderByType } from "./views/bytype";
 
 const $ = (id: string) => document.getElementById(id)!;
-let pickedFolder = "";
+
+// Scan target: a drive mount point ("C:\\") or a picked folder path.
+let selectedTarget = "";
+
+// ---------- Exclusions ----------
+// Common Windows system files/folders, applied when "Skip system files &
+// folders" is on. Matched case-insensitively by name during the scan.
+const SYSTEM_EXCLUDES = [
+  "$Recycle.Bin",
+  "$RECYCLE.BIN",
+  "System Volume Information",
+  "$WinREAgent",
+  "Config.Msi",
+  "Recovery",
+  "pagefile.sys",
+  "hiberfil.sys",
+  "swapfile.sys",
+  "DumpStack.log.tmp",
+];
+
+const EXCLUDE_KEYS = {
+  system: "sa.exclude.system",
+  custom: "sa.exclude.custom",
+};
+
+const systemBox = $("exclude-system") as HTMLInputElement;
+const customBox = $("exclude-custom") as HTMLTextAreaElement;
+
+function loadExcludePrefs() {
+  const sys = localStorage.getItem(EXCLUDE_KEYS.system);
+  systemBox.checked = sys === null ? true : sys === "1";
+  customBox.value = localStorage.getItem(EXCLUDE_KEYS.custom) ?? "";
+  updateExcludeCount();
+}
+
+function saveExcludePrefs() {
+  localStorage.setItem(EXCLUDE_KEYS.system, systemBox.checked ? "1" : "0");
+  localStorage.setItem(EXCLUDE_KEYS.custom, customBox.value);
+}
+
+// Parse the custom textarea into trimmed, non-empty patterns (newline or comma).
+function customPatterns(): string[] {
+  return customBox.value
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// The full pattern list sent to the backend for the next scan.
+function effectiveExcludes(): string[] {
+  const out = systemBox.checked ? [...SYSTEM_EXCLUDES] : [];
+  out.push(...customPatterns());
+  return out;
+}
+
+function updateExcludeCount() {
+  const n = effectiveExcludes().length;
+  $("exclude-count").textContent = n ? String(n) : "";
+}
+
+systemBox.addEventListener("change", () => {
+  saveExcludePrefs();
+  updateExcludeCount();
+});
+customBox.addEventListener("input", () => {
+  saveExcludePrefs();
+  updateExcludeCount();
+});
+
+// ---------- Window controls (frameless title bar) ----------
+const win = getCurrentWindow();
+$("win-min").addEventListener("click", () => win.minimize());
+$("win-max").addEventListener("click", () => win.toggleMaximize());
+$("win-close").addEventListener("click", () => win.close());
+
+// ---------- Drive rail ----------
+function driveLabel(name: string): string {
+  // "C:\\" -> "C:", fall back to first two chars.
+  const m = name.match(/^([A-Za-z]:)/);
+  return m ? m[1] : name.replace(/[\\/]+$/, "").slice(0, 2) || name;
+}
+
+function setTarget(name: string, title: string, sub: string, pill?: HTMLElement) {
+  selectedTarget = name;
+  $("target-name").textContent = title;
+  $("target-sub").textContent = sub;
+  document
+    .querySelectorAll(".rail-pill")
+    .forEach((p) => p.classList.remove("active"));
+  pill?.classList.add("active");
+}
 
 async function loadDrives() {
   const drives = await api.listDrives();
-  const sel = $("drive-select") as HTMLSelectElement;
-  sel.innerHTML = drives
-    .map(
-      (d) =>
-        `<option value="${d.name}">${d.name}  (${humanSize(d.free)} free / ${humanSize(d.total)})</option>`,
-    )
-    .join("");
+  const rail = $("drive-rail");
+  rail.innerHTML = "";
+  drives.forEach((d: DriveInfo, i) => {
+    const pill = document.createElement("button");
+    pill.className = "rail-pill";
+    pill.textContent = driveLabel(d.name);
+    pill.title = `${d.name}  —  ${humanSize(d.free)} free / ${humanSize(d.total)}`;
+    pill.addEventListener("click", () =>
+      setTarget(
+        d.name,
+        d.name,
+        `${humanSize(d.free)} free / ${humanSize(d.total)}`,
+        pill,
+      ),
+    );
+    rail.appendChild(pill);
+    // Preselect the first drive so Scan works out of the box.
+    if (i === 0)
+      setTarget(
+        d.name,
+        d.name,
+        `${humanSize(d.free)} free / ${humanSize(d.total)}`,
+        pill,
+      );
+  });
 }
 
 $("pick-folder").addEventListener("click", async () => {
   const dir = await open({ directory: true });
   if (typeof dir === "string") {
-    pickedFolder = dir;
-    ($("scan-btn") as HTMLButtonElement).textContent = `Scan ${dir}`;
+    const base = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+    setTarget(dir, base, dir, $("pick-folder"));
   }
 });
 
 $("scan-btn").addEventListener("click", async () => {
-  const target = pickedFolder || ($("drive-select") as HTMLSelectElement).value;
-  if (!target) {
-    $("summary").textContent = "Pick a drive or folder first.";
+  if (!selectedTarget) {
+    $("target-sub").textContent = "Pick a drive or folder first.";
     return;
   }
-  await runScan(target);
+  await runScan(selectedTarget);
 });
 
 async function runScan(target: string) {
@@ -49,7 +158,8 @@ async function runScan(target: string) {
   const unlisten = await api.onScanProgress((p) => {
     $("progress-text").textContent =
       `${p.files.toLocaleString()} files · ${humanSize(p.bytes)}` +
-      (p.inaccessible ? ` · ${p.inaccessible} skipped` : "");
+      (p.inaccessible ? ` · ${p.inaccessible} skipped` : "") +
+      (p.excluded ? ` · ${p.excluded} excluded` : "");
     const driveTotal = app.summary?.drive_total ?? 0;
     fill.style.width = driveTotal
       ? `${Math.min(100, (p.bytes / driveTotal) * 100)}%`
@@ -57,7 +167,7 @@ async function runScan(target: string) {
   });
 
   try {
-    const summary = await api.scan(target);
+    const summary = await api.scan(target, effectiveExcludes());
     app.summary = summary;
     app.currentPath = summary.root_path;
     fill.style.width = "100%";
@@ -66,6 +176,9 @@ async function runScan(target: string) {
       `${summary.item_count.toLocaleString()} files<br>` +
       (summary.inaccessible
         ? `${summary.inaccessible} folders inaccessible<br>`
+        : "") +
+      (summary.excluded
+        ? `${summary.excluded.toLocaleString()} items excluded<br>`
         : "") +
       `Drive: ${humanSize(summary.drive_free)} free / ${humanSize(summary.drive_total)}`;
     // Tree/treemap are per-folder; largest-files and by-type are whole-scan
@@ -163,4 +276,5 @@ window.addEventListener("resize", () => {
   }, 150);
 });
 
+loadExcludePrefs();
 loadDrives();
