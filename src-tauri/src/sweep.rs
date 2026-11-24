@@ -2,7 +2,7 @@
 //! are sized, project folders first. Reports through a `ScanSink` so the
 //! Tauri layer can stream events and tests can collect.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use crate::defaults;
 use crate::model::{now_secs, Candidate, CandidateKind, ScanResult};
 use crate::size::{self, Seen};
-use crate::sources::project::{nested_in_another, WalkStats};
+use crate::sources::project::{outermost_container, WalkStats};
 use crate::sources::{self, ScanCtx, Sources};
 
 pub trait ScanSink: Sync {
@@ -36,26 +36,49 @@ fn refuse(c: &mut Candidate, reason: &str, now: i64, age_days: u32) {
     defaults::apply_tick(c, now, age_days);
 }
 
+/// Why a dropped report refuses the row that stays, if it was refused:
+/// which report of one folder arrives first is chance (sources detect in
+/// parallel), and it must never decide whether the folder can be cleaned.
+fn carried_refusal(dropped: &Candidate) -> Option<String> {
+    (!dropped.eligible).then(|| dropped.reason.clone().unwrap_or_else(|| "Not eligible".into()))
+}
+
 /// The first report wins, by id and by folder (canonical path), before any
 /// event goes out: no folder is listed, or cleaned, twice, even when two
-/// sources reach it.
-#[derive(Default)]
+/// sources reach it. A refused later report refuses the row kept.
 struct FirstSeen {
-    ids: HashSet<String>,
-    folders: HashSet<String>,
+    ids: HashMap<String, usize>,
+    folders: HashMap<String, usize>,
+    kept: Vec<Candidate>,
+    now: i64,
+    age_days: u32,
 }
 
 impl FirstSeen {
-    fn admit(&mut self, c: &Candidate) -> bool {
+    fn new(now: i64, age_days: u32) -> Self {
+        FirstSeen { ids: HashMap::new(), folders: HashMap::new(), kept: Vec::new(), now, age_days }
+    }
+
+    /// Keeps `c` and returns it, or drops it as a second report and returns `None`.
+    fn admit(&mut self, c: Candidate) -> Option<&Candidate> {
         let folder = c.canonical.to_lowercase();
-        if self.ids.contains(&c.id) || (!folder.is_empty() && self.folders.contains(&folder)) {
-            return false;
+        let by_id = self.ids.get(&c.id).copied();
+        let by_folder = if folder.is_empty() { None } else { self.folders.get(&folder).copied() };
+        if by_id.is_some() || by_folder.is_some() {
+            if let Some(reason) = carried_refusal(&c) {
+                for i in by_id.into_iter().chain(by_folder) {
+                    refuse(&mut self.kept[i], &reason, self.now, self.age_days);
+                }
+            }
+            return None;
         }
-        self.ids.insert(c.id.clone());
+        let i = self.kept.len();
+        self.ids.insert(c.id.clone(), i);
         if !folder.is_empty() {
-            self.folders.insert(folder);
+            self.folders.insert(folder, i);
         }
-        true
+        self.kept.push(c);
+        self.kept.last()
     }
 }
 
@@ -64,16 +87,38 @@ impl FirstSeen {
 /// already covers; judged on paths (step 1) and, across every kind, on
 /// canonical folders, so no two cleans can overlap. Candidates without a
 /// canonical path are left out of the second check: an empty path would key
-/// as `\`, a prefix of every `\\?\` path. The UI drops the others at the
-/// `scan-done` reload.
-fn drop_nested(cands: &mut Vec<Candidate>) {
+/// as `\`, a prefix of every `\\?\` path. A refused row dropped this way
+/// refuses every row kept that contains it. The UI drops the others, and
+/// picks up those refusals, at the `scan-done` reload.
+fn drop_nested(cands: &mut Vec<Candidate>, now: i64, age_days: u32) {
+    let n = cands.len();
+    // `outer[i]`: the rows `i` lies inside, by either check.
+    let mut outer: Vec<Vec<usize>> = vec![Vec::new(); n];
     let paths: Vec<PathBuf> = cands.iter().map(|c| PathBuf::from(&c.path)).collect();
-    let mut nested = nested_in_another(&paths);
-    let with_canon: Vec<usize> = (0..cands.len()).filter(|&i| !cands[i].canonical.is_empty()).collect();
+    for (i, o) in outermost_container(&paths).into_iter().enumerate() {
+        outer[i].extend(o);
+    }
+    let with_canon: Vec<usize> = (0..n).filter(|&i| !cands[i].canonical.is_empty()).collect();
     let canon: Vec<PathBuf> = with_canon.iter().map(|&i| PathBuf::from(&cands[i].canonical)).collect();
-    for (k, inner) in nested_in_another(&canon).into_iter().enumerate() {
-        if inner {
-            nested[with_canon[k]] = true;
+    for (k, o) in outermost_container(&canon).into_iter().enumerate() {
+        outer[with_canon[k]].extend(o.map(|j| with_canon[j]));
+    }
+    let nested: Vec<bool> = outer.iter().map(|o| !o.is_empty()).collect();
+    // An outermost row of one check may lie inside another row by the
+    // other check: follow the containers until rows that stay.
+    for i in 0..n {
+        let Some(reason) = nested[i].then(|| carried_refusal(&cands[i])).flatten() else { continue };
+        let mut seen = vec![false; n];
+        let mut todo = outer[i].clone();
+        while let Some(j) = todo.pop() {
+            if std::mem::replace(&mut seen[j], true) {
+                continue;
+            }
+            if nested[j] {
+                todo.extend(&outer[j]);
+            } else {
+                refuse(&mut cands[j], &reason, now, age_days);
+            }
         }
     }
     let mut nested = nested.into_iter();
@@ -83,19 +128,19 @@ fn drop_nested(cands: &mut Vec<Candidate>) {
 pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> ScanResult {
     let stats = WalkStats::default();
     let ctx = ScanCtx { now: input.now, age_days: input.age_days, cancel, stats: &stats };
-    let found = Mutex::new(Vec::new());
-    let first = Mutex::new(FirstSeen::default());
+    let first = Mutex::new(FirstSeen::new(input.now, input.age_days));
     input.sources.par_iter().for_each(|s| {
         s.detect(&ctx, &|c: Candidate| {
-            if !first.lock().unwrap().admit(&c) {
-                return;
+            // Announced as reported: a refusal a later report carries over
+            // reaches the UI at the `scan-done` reload.
+            let new = first.lock().unwrap().admit(c).cloned();
+            if let Some(c) = new {
+                sink.found(&c);
             }
-            sink.found(&c);
-            found.lock().unwrap().push(c);
         })
     });
-    let mut cands = found.into_inner().unwrap();
-    drop_nested(&mut cands);
+    let mut cands = first.into_inner().unwrap().kept;
+    drop_nested(&mut cands, input.now, input.age_days);
 
     // One hard-link set for the whole scan, project folders measured first:
     // a file a pnpm project hard-links from the store counts toward the
@@ -432,5 +477,90 @@ mod tests {
         assert!(store.size.unwrap() < 100_000, "and not again toward the store");
         assert!(store.eligible, "{:?}", store.reason);
         assert!(!store.pre_ticked);
+    }
+
+    /// A scanned project folder, reported again as an eligible row of a
+    /// source that owns `Cache` (so a fake can report every row).
+    fn listed_folder(root: &Path, id: &str) -> Candidate {
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/sub/a.bin"), 10);
+        let mut c = run_scan(&input(root), &AtomicBool::new(false), &VecSink::default()).candidates[0].clone();
+        c.id = id.into();
+        c.kind = CandidateKind::Cache;
+        assert!(c.eligible, "setup: {:?}", c.reason);
+        c
+    }
+
+    fn refused_copy(c: &Candidate, id: &str) -> Candidate {
+        Candidate {
+            id: id.into(),
+            eligible: false,
+            reason: Some("Is a link or cloud folder".into()),
+            pre_ticked: false,
+            tick_reason: None,
+            ..c.clone()
+        }
+    }
+
+    /// One source reporting `items` in this order.
+    fn scan_reports(items: Vec<Candidate>) -> ScanResult {
+        let inp = ScanInput {
+            scan_id: "s1".into(),
+            now: now_secs(),
+            age_days: 30,
+            sources: vec![Box::new(FakeSource::new(CandidateKind::Cache, items))],
+        };
+        run_scan(&inp, &AtomicBool::new(false), &VecSink::default())
+    }
+
+    fn assert_one_refused(r: &ScanResult, order: &str) {
+        let rows: Vec<(&str, bool, Option<&str>)> =
+            r.candidates.iter().map(|c| (c.id.as_str(), c.eligible, c.reason.as_deref())).collect();
+        assert_eq!(r.candidates.len(), 1, "{order}: {rows:?}");
+        let c = &r.candidates[0];
+        assert!(!c.eligible, "{order}: {rows:?}");
+        assert!(!c.pre_ticked, "{order}");
+        assert_eq!(c.reason.as_deref(), Some("Is a link or cloud folder"), "{order}");
+    }
+
+    #[test]
+    fn a_refused_second_report_of_a_listed_row_refuses_it_in_either_order() {
+        // Sources detect in parallel, so which report of one folder comes
+        // first is chance: it must never decide whether the folder is cleaned.
+        let (_t, root) = tmp();
+        let ok = listed_folder(&root, "cache:a");
+        let same_folder = refused_copy(&ok, "cache:b");
+        let same_id = Candidate { canonical: String::new(), ..refused_copy(&ok, "cache:a") };
+        for bad in [same_folder, same_id] {
+            assert_one_refused(&scan_reports(vec![ok.clone(), bad.clone()]), "eligible first");
+            assert_one_refused(&scan_reports(vec![bad, ok.clone()]), "refused first");
+        }
+    }
+
+    #[test]
+    fn a_refused_row_inside_a_listed_one_refuses_it_in_either_order() {
+        let (_t, root) = tmp();
+        let outer = listed_folder(&root, "cache:outer");
+        let by_folder = Candidate {
+            path: root.join("elsewhere").to_string_lossy().into_owned(),
+            canonical: format!(r"{}\sub", outer.canonical),
+            ..refused_copy(&outer, "cache:inner")
+        };
+        // A refused row without a canonical path is judged on its path.
+        let by_path = Candidate {
+            path: format!(r"{}\sub", outer.path),
+            canonical: String::new(),
+            ..refused_copy(&outer, "cache:inner")
+        };
+        for inner in [by_folder, by_path] {
+            for (items, order) in [
+                (vec![outer.clone(), inner.clone()], "outer first"),
+                (vec![inner.clone(), outer.clone()], "inner first"),
+            ] {
+                let r = scan_reports(items);
+                assert_one_refused(&r, order);
+                assert_eq!(r.candidates[0].id, "cache:outer", "{order}");
+            }
+        }
     }
 }

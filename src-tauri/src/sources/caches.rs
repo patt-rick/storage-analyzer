@@ -251,7 +251,9 @@ fn process_var(k: &str) -> Option<OsString> {
 }
 
 impl CacheEnv {
-    pub fn from_vars(get: impl Fn(&str) -> Option<OsString>) -> Self {
+    /// Private: outside this module the environment comes only from
+    /// `from_process`, so `SystemRoot` never picks the tools' working folder.
+    fn from_vars(get: impl Fn(&str) -> Option<OsString>) -> Self {
         CacheEnv {
             local_app_data: get("LOCALAPPDATA").map(PathBuf::from),
             user_profile: get("USERPROFILE").map(PathBuf::from),

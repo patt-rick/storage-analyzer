@@ -53,26 +53,27 @@ fn key(p: &Path) -> String {
     s
 }
 
-/// For each path, does it lie strictly inside another path of the list?
-/// Compared on whole components, case-insensitively (callers pass
-/// normalized paths). Overlapping roots (one inside a `target`) can report a
-/// folder inside another candidate; deleting both would overlap.
-pub fn nested_in_another(paths: &[PathBuf]) -> Vec<bool> {
+/// For each path, the outermost path of the list it lies strictly inside
+/// (by index; that one is inside no other), or `None`. Compared on whole
+/// components, case-insensitively (callers pass normalized paths).
+/// Overlapping roots (one inside a `target`) can report a folder inside
+/// another candidate; deleting both would overlap.
+pub fn outermost_container(paths: &[PathBuf]) -> Vec<Option<usize>> {
     let keys: Vec<String> = paths.iter().map(|p| key(p)).collect();
     let mut order: Vec<usize> = (0..keys.len()).collect();
     order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
     // Sorted, everything under a key follows it in one run: compare each
     // key with the last one kept.
-    let mut nested = vec![false; paths.len()];
-    let mut kept: Option<&str> = None;
+    let mut outer = vec![None; paths.len()];
+    let mut kept: Option<usize> = None;
     for i in order {
         let k = keys[i].as_str();
         match kept {
-            Some(top) if k.starts_with(top) && k != top => nested[i] = true,
-            _ => kept = Some(k),
+            Some(top) if k.starts_with(keys[top].as_str()) && k != keys[top] => outer[i] = Some(top),
+            _ => kept = Some(i),
         }
     }
-    nested
+    outer
 }
 
 /// Path exclusions as the user typed them: trimmed, blank entries dropped (a
@@ -433,9 +434,9 @@ mod tests {
             p(r"C:\a\b\dist"),
             p(r"C:\a\b\dist\c\node_modules"),
         ];
-        let nested = nested_in_another(&all);
-        assert_eq!(nested, vec![false, true, false, false, true]);
-        assert!(nested_in_another(&[]).is_empty());
+        let outer = outermost_container(&all);
+        assert_eq!(outer, vec![None, Some(0), None, None, Some(3)]);
+        assert!(outermost_container(&[]).is_empty());
     }
 
     #[test]

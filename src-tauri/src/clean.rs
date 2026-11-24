@@ -404,4 +404,183 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0], seen[1]);
     }
+
+    /// The contract every real source keeps, whatever it cleans with.
+    mod contract {
+        use super::*;
+        use crate::proc::{Output, ProcError, Tools};
+        use crate::running::{ProcInfo, Processes};
+        use crate::sources::caches::{CacheEnv, CacheSource};
+        use std::sync::atomic::AtomicUsize;
+
+        /// Every tool is installed (or none is); a run succeeds and deletes nothing.
+        struct CountingTools {
+            installed: bool,
+            runs: Arc<AtomicUsize>,
+        }
+        impl Tools for CountingTools {
+            fn find(&self, name: &str) -> Option<PathBuf> {
+                self.installed.then(|| PathBuf::from(format!(r"C:\fake\{name}.cmd")))
+            }
+            fn run(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str]) -> Result<Output, ProcError> {
+                self.runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Output { code: Some(0), stdout: vec![], stderr: vec![] })
+            }
+        }
+        struct NoneRunning;
+        impl Processes for NoneRunning {
+            fn snapshot(&self) -> Result<Vec<ProcInfo>, String> {
+                Ok(vec![])
+            }
+        }
+
+        /// Builds a subject's sources with these path exclusions.
+        type Build = Box<dyn Fn(&[String]) -> Sources + Sync>;
+
+        /// One row of one real source, as a scan found it.
+        struct Subject {
+            name: &'static str,
+            /// The folder the row cleans; holds `keep.bin`.
+            folder: PathBuf,
+            row: Candidate,
+            build: Build,
+            tool_runs: Arc<AtomicUsize>,
+        }
+
+        impl Subject {
+            fn clean(&self, row: &Candidate, sources_now: &SourcesNow, dry_run: bool) -> CleanOutcome {
+                run_clean(std::slice::from_ref(row), sources_now, &AtomicBool::new(false), dry_run, &|_| {})
+                    .remove(0)
+                    .outcome
+            }
+            fn clean_with(&self, exclusions: &[String], dry_run: bool) -> CleanOutcome {
+                self.clean(&self.row, &|_: &Arc<GitCache>| Ok((self.build)(exclusions)), dry_run)
+            }
+        }
+
+        fn scanned(sources: Sources, id: Option<&str>) -> Candidate {
+            let input = ScanInput { scan_id: "s".into(), now: now_secs(), age_days: 30, sources };
+            let r = run_scan(&input, &AtomicBool::new(false), &Quiet);
+            let c = r.candidates.into_iter().find(|c| id.is_none_or(|id| c.id == id)).expect("scanned");
+            assert!(c.eligible, "setup: {:?}", c.reason);
+            c
+        }
+
+        fn project_subject(root: &Path) -> Subject {
+            write(&root.join("p/package.json"), 2);
+            let folder = root.join("p").join("node_modules");
+            write(&folder.join("keep.bin"), 10);
+            let row = scanned(projects_only(vec![root.to_path_buf()], none()), None);
+            let build: Build = Box::new(|excl: &[String]| projects_only(vec![], SkipSet::user_only(excl, &[])));
+            Subject { name: "project folder", folder, row, build, tool_runs: Arc::default() }
+        }
+
+        /// The cache `key` at `tail` under a temporary `%LOCALAPPDATA%` and
+        /// profile, its tool installed or not.
+        fn cache_subject(root: &Path, name: &'static str, key: &str, tail: &str, installed: bool) -> Subject {
+            fs::create_dir_all(root.join("sys")).unwrap();
+            let env = CacheEnv {
+                local_app_data: Some(root.join("Local")),
+                user_profile: Some(root.join("me")),
+                system_root: Some(root.join("sys")),
+            };
+            let folder = root.join(tail);
+            write(&folder.join("keep.bin"), 10);
+            let runs = Arc::new(AtomicUsize::new(0));
+            let r = runs.clone();
+            let build: Build = Box::new(move |excl: &[String]| {
+                let tools = CountingTools { installed, runs: r.clone() };
+                let src = CacheSource::new(env.clone(), SkipSet::user_only(excl, &[]), Box::new(tools), Box::new(NoneRunning));
+                vec![Box::new(src) as Box<dyn crate::sources::Source>]
+            });
+            let row = scanned(build(&[]), Some(&format!("cache:{key}")));
+            Subject { name, folder, row, build, tool_runs: runs }
+        }
+
+        /// Every real source: project folders, a cache its tool cleans, one
+        /// deleted by hand because its tool is missing, and one Sweep deletes.
+        fn subjects(root: &Path) -> Vec<Subject> {
+            vec![
+                project_subject(&root.join("proj")),
+                cache_subject(&root.join("npm"), "npm (tool)", "npm", r"Local\npm-cache", true),
+                cache_subject(&root.join("yarn"), "yarn (no tool)", "yarn", r"Local\Yarn\Cache", false),
+                cache_subject(&root.join("cargo"), "cargo (Sweep deletes)", "cargo-registry-cache", r"me\.cargo\registry\cache", true),
+            ]
+        }
+
+        /// For every subject: `change` after the scan (returning a file that
+        /// must survive), then a real clean: Skipped, nothing deleted, no tool run.
+        fn refuses_after(what: &str, change: impl Fn(&Subject) -> PathBuf, clean: impl Fn(&Subject) -> CleanOutcome) {
+            let (_t, root) = tmp();
+            for s in subjects(&root) {
+                let as_scanned = s.clean_with(&[], true);
+                assert!(matches!(as_scanned, CleanOutcome::DryRun { .. }), "setup: {}: {as_scanned:?}", s.name);
+                let kept = change(&s);
+                let out = clean(&s);
+                assert!(matches!(out, CleanOutcome::Skipped { .. }), "{what}: {}: {out:?}", s.name);
+                assert!(kept.exists(), "{what}: {}: deleted {}", s.name, kept.display());
+                assert_eq!(s.tool_runs.load(Ordering::SeqCst), 0, "{what}: {}: a tool ran", s.name);
+            }
+        }
+
+        #[test]
+        fn folder_swapped_for_a_junction_after_the_scan() {
+            refuses_after(
+                "junction",
+                |s| {
+                    let precious = s.folder.with_file_name("precious");
+                    write(&precious.join("keep.txt"), 10);
+                    fs::remove_dir_all(&s.folder).unwrap();
+                    junction(&s.folder, &precious);
+                    precious.join("keep.txt")
+                },
+                |s| s.clean_with(&[], false),
+            );
+        }
+
+        #[test]
+        fn an_ancestor_turned_into_a_link_after_the_scan() {
+            refuses_after(
+                "ancestor link",
+                |s| {
+                    let parent = s.folder.parent().unwrap();
+                    let real = parent.with_file_name("moved-real");
+                    fs::rename(parent, &real).unwrap();
+                    junction(parent, &real);
+                    real.join(s.folder.file_name().unwrap()).join("keep.bin")
+                },
+                |s| s.clean_with(&[], false),
+            );
+        }
+
+        #[test]
+        fn an_exclusion_added_after_the_scan() {
+            refuses_after(
+                "exclusion",
+                |s| s.folder.join("keep.bin"),
+                |s| s.clean_with(&[s.folder.to_string_lossy().into_owned()], false),
+            );
+        }
+
+        #[test]
+        fn unreadable_settings() {
+            refuses_after(
+                "settings",
+                |s| s.folder.join("keep.bin"),
+                |s| s.clean(&s.row, &|_: &Arc<GitCache>| Err("Couldn't read settings, try again".into()), false),
+            );
+        }
+
+        #[test]
+        fn an_ineligible_row() {
+            refuses_after(
+                "ineligible",
+                |s| s.folder.join("keep.bin"),
+                |s| {
+                    let row = Candidate { eligible: false, reason: Some("Contains a git repository".into()), ..s.row.clone() };
+                    s.clean(&row, &|_: &Arc<GitCache>| Ok((s.build)(&[])), false)
+                },
+            );
+        }
+    }
 }

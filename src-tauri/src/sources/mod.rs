@@ -61,14 +61,28 @@ pub fn source_for(sources: &[Box<dyn Source>], kind: CandidateKind) -> Option<&d
 /// are checked whatever the roots are. `git` is shared by every build
 /// during one clean (`Arc::default()` for a scan).
 pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
-    vec![
+    let srcs: Sources = vec![
         Box::new(project::ProjectSource::new(
             settings.roots.iter().map(PathBuf::from).collect(),
             SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
             git,
         )),
         Box::new(caches::CacheSource::standard(settings)),
-    ]
+    ];
+    debug_assert!(one_source_per_kind(&srcs), "every kind needs exactly one source");
+    srcs
+}
+
+/// Is every kind owned by exactly one source? `source_for` picks the first
+/// match, so a second owner would never be asked; a kind with none is refused.
+fn one_source_per_kind(srcs: &Sources) -> bool {
+    // Exhaustive: a new kind fails to compile here until it is listed below.
+    match CandidateKind::ProjectFolder {
+        CandidateKind::ProjectFolder | CandidateKind::Cache => {}
+    }
+    [CandidateKind::ProjectFolder, CandidateKind::Cache]
+        .into_iter()
+        .all(|k| srcs.iter().filter(|s| s.kind() == k).count() == 1)
 }
 
 /// Project folders only, for tests.
@@ -114,5 +128,20 @@ pub mod fake {
             self.cleaned.lock().unwrap().push(c.id.clone());
             CleanOutcome::Freed { bytes: 0 }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_has_exactly_one_standard_source() {
+        let srcs = standard(&Settings::default(), Arc::default());
+        assert!(one_source_per_kind(&srcs));
+        let mut two = projects_only(vec![], SkipSet::user_only(&[], &[]));
+        two.push(Box::new(fake::FakeSource::new(CandidateKind::ProjectFolder, vec![])));
+        assert!(!one_source_per_kind(&two), "a kind owned twice");
+        assert!(!one_source_per_kind(&projects_only(vec![], SkipSet::user_only(&[], &[]))), "a kind owned by none");
     }
 }
