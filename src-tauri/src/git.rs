@@ -116,13 +116,13 @@ impl GitCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{commit_all, git as run_git, git_repo, write};
+    use crate::testutil::{commit_all, git as run_git, git_repo, tmp, write};
     use std::fs;
 
     #[test]
     fn tracked_dist_is_detected() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("repo");
+        let (_t, root) = tmp();
+        let r = root.join("repo");
         git_repo(&r);
         write(&r.join("dist/app.js"), 10);
         commit_all(&r);
@@ -131,8 +131,8 @@ mod tests {
 
     #[test]
     fn ignored_dist_is_not_tracked() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("repo");
+        let (_t, root) = tmp();
+        let r = root.join("repo");
         git_repo(&r);
         fs::write(r.join(".gitignore"), "dist/\n").unwrap();
         commit_all(&r);
@@ -142,8 +142,8 @@ mod tests {
 
     #[test]
     fn force_added_file_under_ignored_folder_is_detected() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("repo");
+        let (_t, root) = tmp();
+        let r = root.join("repo");
         git_repo(&r);
         fs::write(r.join(".gitignore"), "dist/\n").unwrap();
         write(&r.join("dist/keep.txt"), 10);
@@ -154,8 +154,8 @@ mod tests {
 
     #[test]
     fn tracked_check_ignores_case() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("repo");
+        let (_t, root) = tmp();
+        let r = root.join("repo");
         git_repo(&r);
         write(&r.join("dist/app.js"), 10);
         commit_all(&r);
@@ -164,8 +164,8 @@ mod tests {
 
     #[test]
     fn nested_repo_is_judged_by_the_inner_repo() {
-        let t = tempfile::tempdir().unwrap();
-        let outer = t.path().join("outer");
+        let (_t, root) = tmp();
+        let outer = root.join("outer");
         git_repo(&outer);
         fs::write(outer.join(".gitignore"), "inner/\n").unwrap();
         commit_all(&outer);
@@ -180,25 +180,28 @@ mod tests {
 
     #[test]
     fn no_repo_is_none() {
-        let t = tempfile::tempdir().unwrap();
-        if has_git_marker(t.path()) {
-            eprintln!("skipped: the temp folder is inside a git repo on this machine");
+        let (_t, root) = tmp();
+        if has_git_marker(&root) {
+            // The test folder sits inside a repo on this machine: "no repo"
+            // can't be checked, but it must never be the answer here.
+            eprintln!("note: the test folder is inside a git repo on this machine");
+            assert!(!matches!(toplevel(&root), Ok(None)));
             return;
         }
-        assert_eq!(toplevel(t.path()), Ok(None));
+        assert_eq!(toplevel(&root), Ok(None));
     }
 
     #[test]
     fn broken_git_marker_is_an_error() {
-        let t = tempfile::tempdir().unwrap();
-        fs::write(t.path().join(".git"), "garbage").unwrap();
-        assert!(toplevel(t.path()).is_err());
+        let (_t, root) = tmp();
+        fs::write(root.join(".git"), "garbage").unwrap();
+        assert!(toplevel(&root).is_err());
     }
 
     #[test]
     fn badge_and_last_commit() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("repo");
+        let (_t, root) = tmp();
+        let r = root.join("repo");
         git_repo(&r);
         write(&r.join("a.txt"), 1);
         commit_all(&r);

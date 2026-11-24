@@ -93,7 +93,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{commit_all, git_repo, junction, write};
+    use crate::testutil::{commit_all, git_repo, junction, tmp, write};
     use std::fs;
 
     fn none() -> SkipSet {
@@ -102,29 +102,29 @@ mod tests {
 
     #[test]
     fn no_git_node_modules_is_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        write(&t.path().join("p/package.json"), 2);
-        write(&t.path().join("p/node_modules/a.js"), 2);
-        let a = assess(&t.path().join("p/node_modules"), &none(), &GitCache::default());
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.js"), 2);
+        let a = assess(&root.join("p/node_modules"), &none(), &GitCache::default());
         assert_eq!(a.eligible, Ok(()));
         assert_eq!(a.badge, GitBadge::NoGit);
     }
 
     #[test]
     fn vanished_marker_is_not_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        write(&t.path().join("p/node_modules/a.js"), 2);
-        let a = assess(&t.path().join("p/node_modules"), &none(), &GitCache::default());
+        let (_t, root) = tmp();
+        write(&root.join("p/node_modules/a.js"), 2);
+        let a = assess(&root.join("p/node_modules"), &none(), &GitCache::default());
         assert!(a.eligible.is_err());
     }
 
     #[test]
     fn under_a_junction_is_not_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        let real = t.path().join("real");
+        let (_t, root) = tmp();
+        let real = root.join("real");
         write(&real.join("package.json"), 2);
         write(&real.join("node_modules/a.js"), 2);
-        let link = t.path().join("link");
+        let link = root.join("link");
         junction(&link, &real);
         let a = assess(&link.join("node_modules"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("link"));
@@ -132,8 +132,8 @@ mod tests {
 
     #[test]
     fn tracked_folder_is_not_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("r");
+        let (_t, root) = tmp();
+        let r = root.join("r");
         git_repo(&r);
         write(&r.join("package.json"), 2);
         write(&r.join("dist/app.js"), 2);
@@ -145,8 +145,8 @@ mod tests {
 
     #[test]
     fn ignored_folder_in_clean_repo_is_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("r");
+        let (_t, root) = tmp();
+        let r = root.join("r");
         git_repo(&r);
         write(&r.join("package.json"), 2);
         fs::write(r.join(".gitignore"), "node_modules/\n").unwrap();
@@ -160,30 +160,30 @@ mod tests {
 
     #[test]
     fn git_error_is_not_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        fs::write(t.path().join(".git"), "garbage").unwrap();
-        write(&t.path().join("package.json"), 2);
-        write(&t.path().join("node_modules/a.js"), 2);
-        let a = assess(&t.path().join("node_modules"), &none(), &GitCache::default());
+        let (_t, root) = tmp();
+        fs::write(root.join(".git"), "garbage").unwrap();
+        write(&root.join("package.json"), 2);
+        write(&root.join("node_modules/a.js"), 2);
+        let a = assess(&root.join("node_modules"), &none(), &GitCache::default());
         assert!(a.eligible.is_err());
         assert_eq!(a.badge, GitBadge::Unknown);
     }
 
     #[test]
     fn excluded_path_is_not_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        write(&t.path().join("p/package.json"), 2);
-        write(&t.path().join("p/node_modules/a.js"), 2);
-        let skip = SkipSet::new(vec![t.path().join("p")], &[], None);
-        let a = assess(&t.path().join("p/node_modules"), &skip, &GitCache::default());
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.js"), 2);
+        let skip = SkipSet::new(vec![root.join("p")], &[], None);
+        let a = assess(&root.join("p/node_modules"), &skip, &GitCache::default());
         assert!(a.eligible.is_err());
     }
 
     #[test]
     fn repo_inside_candidate_is_not_eligible() {
         // e.g. a gh-pages deploy clone in dist/ with unpushed commits.
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("r");
+        let (_t, root) = tmp();
+        let r = root.join("r");
         git_repo(&r);
         write(&r.join("package.json"), 2);
         fs::write(r.join(".gitignore"), "dist/\n").unwrap();
@@ -198,8 +198,8 @@ mod tests {
 
     #[test]
     fn untracked_unignored_folder_is_eligible() {
-        let t = tempfile::tempdir().unwrap();
-        let r = t.path().join("r");
+        let (_t, root) = tmp();
+        let r = root.join("r");
         git_repo(&r);
         write(&r.join("Cargo.toml"), 2);
         commit_all(&r);
@@ -211,8 +211,8 @@ mod tests {
 
     #[test]
     fn nested_repo_tracking_is_judged_by_inner_repo() {
-        let t = tempfile::tempdir().unwrap();
-        let outer = t.path().join("outer");
+        let (_t, root) = tmp();
+        let outer = root.join("outer");
         git_repo(&outer);
         fs::write(outer.join(".gitignore"), "inner/\n").unwrap();
         commit_all(&outer);

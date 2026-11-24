@@ -61,10 +61,28 @@ pub fn commit_all(dir: &Path) {
     git(dir, &["commit", "-q", "--no-verify", "-m", "c"]);
 }
 
+/// Root for test temp folders: `%SystemDrive%\sweep-test-tmp`, outside any
+/// user profile. The default temp dir sits under the profile, which may be a
+/// git repo and is a protected tool area (`AppData`), so tests there would see
+/// a repo or a protected path that isn't part of the test. Falls back to the
+/// default temp dir only if SystemDrive is unset or the folder can't be made.
+fn test_root() -> std::path::PathBuf {
+    if let Some(drive) = std::env::var_os("SystemDrive") {
+        // "C:" + "\sweep-test-tmp": joining onto a bare "C:" would be drive-relative.
+        let mut s = drive;
+        s.push(r"\sweep-test-tmp");
+        let root = std::path::PathBuf::from(s);
+        if fs::create_dir_all(&root).is_ok() {
+            return root;
+        }
+    }
+    std::env::temp_dir()
+}
+
 /// A temp dir plus its normalized (long-name, no `\?\`) path. Use the path,
 /// never `TempDir::path()`, so 8.3 short temp paths can't skew comparisons.
 pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempfile::tempdir_in(test_root()).unwrap();
     let p = crate::sources::project::norm(t.path());
     (t, p)
 }
