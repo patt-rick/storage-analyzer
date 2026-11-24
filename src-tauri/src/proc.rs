@@ -210,15 +210,16 @@ mod tests {
     #[test]
     fn passes_env_and_cwd_and_removes_env() {
         let t = tempfile::tempdir().unwrap();
-        std::env::set_var("SWEEP_GONE", "present");
-        let o = run(
-            "cmd",
-            ["/C", "echo %SWEEP_T%;%SWEEP_GONE% & cd"],
-            Some(t.path()),
-            &[("SWEEP_T", "v42")],
-            &["SWEEP_GONE"],
-            Duration::from_secs(10),
-        )
+        let o = crate::testutil::with_env("SWEEP_GONE", "present", || {
+            run(
+                "cmd",
+                ["/C", "echo %SWEEP_T%;%SWEEP_GONE% & cd"],
+                Some(t.path()),
+                &[("SWEEP_T", "v42")],
+                &["SWEEP_GONE"],
+                Duration::from_secs(10),
+            )
+        })
         .unwrap();
         let s = String::from_utf8_lossy(&o.stdout).to_lowercase();
         assert!(s.contains("v42;%sweep_gone%"), "{s}");

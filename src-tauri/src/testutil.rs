@@ -1,9 +1,54 @@
 //! Helpers for tests that need real NTFS junctions, files and git repos.
 #![cfg(test)]
 
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{RwLock, RwLockReadGuard};
+
+/// Orders process-environment changes against git spawns. A test that
+/// changes the environment holds the write side (`with_env`) for as long as
+/// the change lasts; every git spawn in tests (`git` below and
+/// `crate::git::git`) holds the read side, so no git call sees another
+/// test's temporary variable.
+static ENV_LOCK: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    /// True while this thread holds the write side, so its own git calls
+    /// don't deadlock waiting for the read side.
+    static HOLDS_ENV_WRITE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Read guard for a git spawn; `None` on the thread holding the write side.
+pub fn env_read_guard() -> Option<RwLockReadGuard<'static, ()>> {
+    if HOLDS_ENV_WRITE.with(Cell::get) {
+        return None;
+    }
+    Some(ENV_LOCK.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Run `f` with environment variable `k` set to `v`, restoring the previous
+/// value afterwards (even on panic), while no other test spawns git.
+pub fn with_env<R>(k: &str, v: impl AsRef<OsStr>, f: impl FnOnce() -> R) -> R {
+    struct Restore(String, Option<OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.1.take() {
+                Some(v) => std::env::set_var(&self.0, v),
+                None => std::env::remove_var(&self.0),
+            }
+            HOLDS_ENV_WRITE.with(|h| h.set(false));
+        }
+    }
+    let _write = ENV_LOCK.write().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(k.to_string(), std::env::var_os(k));
+    HOLDS_ENV_WRITE.with(|h| h.set(true));
+    std::env::set_var(k, v);
+    f()
+}
 
 /// Create an NTFS directory junction `link` -> `target` (no admin needed).
 pub fn junction(link: &Path, target: &Path) {
@@ -32,6 +77,7 @@ pub fn write(path: &Path, bytes: usize) {
 /// Run git for test setup, isolated from the developer's global/system config
 /// (a global excludesFile or hooksPath would otherwise break setup).
 pub fn git(dir: &Path, args: &[&str]) {
+    let _env = env_read_guard();
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -66,23 +112,37 @@ pub fn commit_all(dir: &Path) {
 /// git repo and is a protected tool area (`AppData`), so tests there would see
 /// a repo or a protected path that isn't part of the test. Falls back to the
 /// default temp dir only if SystemDrive is unset or the folder can't be made.
-fn test_root() -> std::path::PathBuf {
-    if let Some(drive) = std::env::var_os("SystemDrive") {
-        // "C:" + "\sweep-test-tmp": joining onto a bare "C:" would be drive-relative.
-        let mut s = drive;
-        s.push(r"\sweep-test-tmp");
-        let root = std::path::PathBuf::from(s);
-        if fs::create_dir_all(&root).is_ok() {
-            return root;
-        }
+fn test_root() -> PathBuf {
+    let Some(drive) = std::env::var_os("SystemDrive") else {
+        panic!(r"SystemDrive is not set: tests need %SystemDrive%\sweep-test-tmp");
+    };
+    // "C:" + "\sweep-test-tmp": joining onto a bare "C:" would be drive-relative.
+    let mut s = drive;
+    s.push(r"\sweep-test-tmp");
+    let root = PathBuf::from(s);
+    if let Err(e) = fs::create_dir_all(&root) {
+        panic!("can't create the test folder {}: {e}", root.display());
     }
-    std::env::temp_dir()
+    root
+}
+
+/// The 8.3 short form of an existing path (unchanged if the volume makes no
+/// short names).
+pub fn short_path(p: &Path) -> PathBuf {
+    let out = Command::new("cmd")
+        .raw_arg(format!(r#"/C for %I in ("{}") do @echo %~sI"#, p.display()))
+        .output()
+        .expect("run cmd");
+    assert!(out.status.success(), "short name lookup failed");
+    PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
 }
 
 /// A temp dir plus its normalized (long-name, no `\\?\`) path. Use the path,
 /// never `TempDir::path()`, so 8.3 short temp paths can't skew comparisons.
 pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
-    let t = tempfile::tempdir_in(test_root()).unwrap();
+    let root = test_root();
+    let t = tempfile::tempdir_in(&root)
+        .unwrap_or_else(|e| panic!("can't make a temp folder in {}: {e}", root.display()));
     let p = crate::sources::project::norm(t.path());
     (t, p)
 }

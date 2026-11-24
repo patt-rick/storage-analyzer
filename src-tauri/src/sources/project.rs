@@ -87,7 +87,8 @@ impl SkipSet {
         prefixes.extend(
             path_exclusions
                 .iter()
-                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
         );
         let users_root = env("USERPROFILE").and_then(|p| p.parent().map(Path::to_path_buf));
@@ -138,6 +139,12 @@ pub fn find_candidates(
             return;
         }
         let r = norm(r);
+        // And as resolved: a `subst` drive root isn't judged above (volume
+        // roots never are), but its real path may sit under a link, e.g. a
+        // mounted folder or a cloud-sync folder that `norm` doesn't resolve.
+        if under_link(&r) {
+            return;
+        }
         let inside_never_descend = r
             .components()
             .any(|c| rules::never_descend(&c.as_os_str().to_string_lossy()));
@@ -329,6 +336,15 @@ mod tests {
             assert!(!skip.skips_path(&root), "{blank:?}");
             assert!(!skip.skips_path(Path::new(r"\\srv\share\code")), "{blank:?}");
         }
+    }
+
+    #[test]
+    fn path_exclusions_are_trimmed() {
+        let (_t, root) = tmp();
+        let padded = format!("  {}	 ", root.join("a").display());
+        let skip = SkipSet::standard(&[padded], &[]);
+        assert!(skip.skips_path(&root.join("a").join("x")));
+        assert!(!skip.skips_path(&root.join("b")));
     }
 
     #[test]

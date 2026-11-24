@@ -73,8 +73,13 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     if skip.skips_path(&normalized) || skip.skips_name(&name) {
         return no("Excluded or protected location", GitBadge::Unknown);
     }
+    // Parents come from the normalized path too: a raw 8.3 name (`NODE_M~1`)
+    // would match no name rule.
+    let Some(norm_parent) = normalized.parent() else {
+        return no("Not a project folder", GitBadge::Unknown);
+    };
     let mut inside_never_descend = false;
-    for c in parent.components() {
+    for c in norm_parent.components() {
         let c = c.as_os_str().to_string_lossy();
         // A name exclusion added after the scan still covers everything below it.
         if skip.skips_name(&c) {
@@ -115,7 +120,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{commit_all, git_repo, junction, tmp, write};
+    use crate::testutil::{commit_all, git_repo, junction, short_path, tmp, write};
     use std::fs;
 
     fn none() -> SkipSet {
@@ -266,11 +271,24 @@ mod tests {
     }
     impl Drop for Deny {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("icacls")
+            let out = std::process::Command::new("icacls")
                 .arg(&self.0)
                 .arg("/remove:d")
                 .arg("*S-1-1-0")
                 .output();
+            match out {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => eprintln!(
+                    "icacls /remove:d failed on {}; the deny entry is left behind and the folder may not delete: {} {}",
+                    self.0.display(),
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+                Err(e) => eprintln!(
+                    "icacls /remove:d could not run on {}; the deny entry is left behind: {e}",
+                    self.0.display()
+                ),
+            }
         }
     }
 
@@ -345,6 +363,37 @@ mod tests {
         fs::rename(r.join("tmp-rename"), r.join("web")).unwrap();
         let a = assess(&r.join("web/dist"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("tracks"));
+    }
+
+    #[test]
+    fn short_name_of_a_dependency_folder_parent_is_not_eligible() {
+        // `...\NODE_M~1\pkg\dist`: the raw parent names no `node_modules`.
+        let (_t, root) = tmp();
+        let pkg = root.join("node_modules/pkg");
+        write(&pkg.join("package.json"), 2);
+        write(&pkg.join("dist/a.js"), 2);
+        let nm = short_path(&root.join("node_modules"));
+        if nm == root.join("node_modules") {
+            eprintln!("note: this volume makes no 8.3 short names; nothing to check");
+            return;
+        }
+        let a = assess(&nm.join("pkg").join("dist"), &none(), &GitCache::default());
+        assert!(a.eligible.is_err(), "{:?}", a.eligible);
+    }
+
+    #[test]
+    fn short_name_of_a_name_excluded_parent_is_not_eligible() {
+        let (_t, root) = tmp();
+        write(&root.join("keepthisone/p/package.json"), 2);
+        write(&root.join("keepthisone/p/node_modules/a.js"), 2);
+        let keep = short_path(&root.join("keepthisone"));
+        if keep == root.join("keepthisone") {
+            eprintln!("note: this volume makes no 8.3 short names; nothing to check");
+            return;
+        }
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &["keepthisone".to_string()], None);
+        let a = assess(&keep.join("p").join("node_modules"), &skip, &GitCache::default());
+        assert!(a.eligible.is_err(), "{:?}", a.eligible);
     }
 
     #[test]

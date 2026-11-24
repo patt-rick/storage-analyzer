@@ -42,6 +42,8 @@ fn is_git_var(name: &OsStr) -> bool {
 /// variable nobody thought of can't change the answer. A git variable whose
 /// name isn't valid Unicode can't be removed by name: an error.
 fn git(cwd: &Path, args: &[&str]) -> Result<Output, ProcError> {
+    #[cfg(test)]
+    let _env = crate::testutil::env_read_guard();
     let mut remove: Vec<String> = Vec::new();
     for (k, _) in std::env::vars_os() {
         if is_git_var(&k) {
@@ -202,7 +204,7 @@ impl GitCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{commit_all, git as run_git, git_repo, tmp, write};
+    use crate::testutil::{commit_all, git as run_git, git_repo, tmp, with_env, write};
     use std::fs;
 
     #[test]
@@ -291,15 +293,7 @@ mod tests {
         git_repo(&r);
         write(&r.join("dist/a"), 10);
         commit_all(&r);
-        // Only this test sets this variable; restore whatever was there.
-        const K: &str = "GIT_LITERAL_PATHSPECS";
-        let prev = std::env::var_os(K);
-        std::env::set_var(K, "1");
-        let got = tracks_anything(&r, &r.join("dist"));
-        match prev {
-            Some(v) => std::env::set_var(K, v),
-            None => std::env::remove_var(K),
-        }
+        let got = with_env("GIT_LITERAL_PATHSPECS", "1", || tracks_anything(&r, &r.join("dist")));
         assert_eq!(got, Ok(true));
     }
 
@@ -386,15 +380,7 @@ mod tests {
         commit_all(&r);
         let bad = root.join("bad.gitconfig");
         fs::write(&bad, "this is [not config\n").unwrap();
-        // Only this test sets this variable; restore whatever was there.
-        const K: &str = "GIT_CONFIG_GLOBAL";
-        let prev = std::env::var_os(K);
-        std::env::set_var(K, &bad);
-        let got = tracks_anything(&r, &r.join("dist"));
-        match prev {
-            Some(v) => std::env::set_var(K, v),
-            None => std::env::remove_var(K),
-        }
+        let got = with_env("GIT_CONFIG_GLOBAL", &bad, || tracks_anything(&r, &r.join("dist")));
         assert_eq!(got, Ok(true));
     }
 
