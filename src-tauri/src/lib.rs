@@ -1,4 +1,5 @@
 mod categories;
+mod git;
 mod commands;
 mod drives;
 mod exclude;
