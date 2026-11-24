@@ -59,6 +59,11 @@ interface Confirming {
   dryRun: boolean;
 }
 
+/** Shown when closing is refused mid-clean; cleared when the clean ends. */
+const CLOSE_BLOCKED = "Cleaning — wait for it to finish before closing Sweep.";
+/** Drop the close-blocked message, keeping any other error. */
+const withoutCloseBlocked = (e: string | null) => (e === CLOSE_BLOCKED ? null : e);
+
 export function CleanView() {
   const scan = useScan();
   const [groupBy, setGroupBy] = useState<GroupBy>("project");
@@ -85,7 +90,7 @@ export function CleanView() {
   // The backend keeps the window open while a clean runs; say why.
   useEffect(() => {
     const off = events.onCloseBlocked(() => {
-      setError("Cleaning — wait for it to finish before closing Sweep.");
+      setError(CLOSE_BLOCKED);
       setCloseOffer(true);
     });
     return () => void off.then((f) => f());
@@ -124,6 +129,7 @@ export function CleanView() {
       setCleaning(null);
       setStopping(false);
       setCloseOffer(false);
+      setError(withoutCloseBlocked);
       void reload.current().catch((e) => setError(String(e)));
     }
     // Listening first: a clean ending from here on is seen.
@@ -187,6 +193,7 @@ export function CleanView() {
       setCleaning(null);
       setStopping(false);
       setCloseOffer(false);
+      setError(withoutCloseBlocked);
       reclaiming.current = false;
     }
   }
