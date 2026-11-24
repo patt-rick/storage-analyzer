@@ -104,8 +104,20 @@ pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> 
                 }
                 sink.sized(&c.id, s.bytes, c.note.as_deref());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => c.note = Some(format!("Could not measure: {e}")),
+            // Cancelled before the deep checks (repository, unreadable
+            // subfolders) ran: left eligible, but never pre-ticked. Clean
+            // re-measures before deleting anyway.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                c.pre_ticked = false;
+                if c.eligible {
+                    c.tick_reason = Some("Not fully checked (scan cancelled)".to_string());
+                }
+            }
+            // Couldn't be measured, so the deep checks never ran: refused.
+            Err(e) => {
+                c.note = Some(format!("Could not measure: {e}"));
+                refuse(c, "Can't be read", input.now, input.age_days);
+            }
         }
     });
     cands.sort_by(|a, b| b.size.cmp(&a.size));
@@ -194,6 +206,61 @@ mod tests {
         assert!(!c.eligible);
         assert!(!c.pre_ticked);
         assert_eq!(c.reason.as_deref(), Some("Part of it can't be read"));
+    }
+
+    /// An input whose projects all count as old enough to pre-tick.
+    fn old_input(root: &Path) -> ScanInput {
+        ScanInput { now: now_secs() + 365 * 86_400, ..input(root) }
+    }
+
+    #[test]
+    fn old_project_is_pre_ticked() {
+        // Baseline for the two tests below: the same setup is pre-ticked.
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        let r = run_scan(&old_input(&root), &AtomicBool::new(false), &VecSink::default());
+        assert!(r.candidates[0].pre_ticked);
+    }
+
+    #[test]
+    fn unmeasurable_candidate_is_refused() {
+        // The deep .git / unreadable checks never ran: never deletable.
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        let _deny = Deny::new(&root.join("p/node_modules"), "RD");
+        let r = run_scan(&old_input(&root), &AtomicBool::new(false), &VecSink::default());
+        let c = &r.candidates[0];
+        assert!(!c.eligible);
+        assert!(!c.pre_ticked);
+        assert_eq!(c.reason.as_deref(), Some("Can't be read"));
+        assert!(c.note.as_deref().is_some_and(|n| n.starts_with("Could not measure")));
+    }
+
+    /// Cancels the scan as soon as the first candidate is found, so sizing
+    /// is interrupted.
+    struct CancelOnFound<'a>(&'a AtomicBool);
+    impl ScanSink for CancelOnFound<'_> {
+        fn found(&self, _: &Candidate) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+        fn sized(&self, _: &str, _: u64, _: Option<&str>) {}
+    }
+
+    #[test]
+    fn candidate_unsized_by_cancel_is_not_pre_ticked() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        let cancel = AtomicBool::new(false);
+        let r = run_scan(&old_input(&root), &cancel, &CancelOnFound(&cancel));
+        assert!(r.cancelled);
+        let c = &r.candidates[0];
+        assert_eq!(c.size, None, "setup: sizing was interrupted");
+        assert!(c.eligible, "eligibility is left as is");
+        assert!(!c.pre_ticked);
+        assert_eq!(c.tick_reason.as_deref(), Some("Not fully checked (scan cancelled)"));
     }
 
     #[test]
