@@ -4,6 +4,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -183,6 +185,38 @@ fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// One rename onto a store file at a time in this process: on Windows two
+/// renames onto the same target race (the loser gets "Access is denied" or a
+/// sharing violation while the winner's replace is still in flight).
+static RENAME_LOCK: Mutex<()> = Mutex::new(());
+
+/// How often, and how long apart, a rename refused for a sharing reason is
+/// tried again: another program (a virus scanner, an indexer) may briefly
+/// hold the target open.
+const RENAME_TRIES: u32 = 20;
+const RENAME_PAUSE: Duration = Duration::from_millis(25);
+
+/// The target is briefly held by someone else (Windows error codes 5,
+/// access denied, and 32/33, sharing and lock violation).
+fn briefly_busy(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Rename `tmp` over `path`, retrying briefly while the target is busy.
+fn replace_file(tmp: &Path, path: &Path) -> io::Result<()> {
+    let _g = RENAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tries = 1;
+    loop {
+        match fs::rename(tmp, path) {
+            Err(e) if briefly_busy(&e) && tries < RENAME_TRIES => {
+                tries += 1;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Write to a uniquely named temp file, sync it, then rename over the target.
 fn save_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -200,7 +234,7 @@ fn save_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
         f.write_all(&serde_json::to_vec_pretty(v)?)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)
+        replace_file(&tmp, path)
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -358,6 +392,28 @@ mod tests {
         }
         let n = fs::read_dir(&dir).unwrap().count();
         assert_eq!(n, 1, "no stray temp files");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_out_a_brief_lock_on_the_file() {
+        // A virus scanner or indexer may hold settings.json open without
+        // sharing for a moment: the save waits, it doesn't fail.
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        s.save_settings(&Settings::default()).unwrap();
+        let held = OpenOptions::new().read(true).share_mode(0).open(t.path().join("settings.json")).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        let v = Settings { age_days: 7, ..Default::default() };
+        let saved = s.save_settings(&v);
+        release.join().unwrap();
+        saved.unwrap();
+        assert_eq!(s.load_settings().unwrap().age_days, 7);
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "no stray temp files");
     }
 
     #[test]
