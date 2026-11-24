@@ -4,7 +4,8 @@ use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub struct Output {
@@ -30,13 +31,76 @@ impl std::fmt::Display for ProcError {
     }
 }
 
-fn drain<R: Read + Send + 'static>(r: Option<R>) -> Option<JoinHandle<Vec<u8>>> {
+fn drain<R: Read + Send + 'static>(r: Option<R>) -> Option<Receiver<Vec<u8>>> {
     let mut r = r?;
-    Some(thread::spawn(move || {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = r.read_to_end(&mut buf);
-        buf
-    }))
+        let _ = tx.send(buf);
+    });
+    Some(rx)
+}
+
+/// A Windows job object that kills every process in it when terminated or dropped,
+/// so a timeout ends the whole tree (e.g. git.exe launcher -> mingw64 git.exe).
+struct Job(#[cfg(windows)] windows::Win32::Foundation::HANDLE);
+
+impl Job {
+    /// Create a kill-on-close job and put `child` in it; None if anything fails.
+    #[cfg(windows)]
+    fn adopt(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::*;
+        unsafe {
+            let h = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+            let job = Job(h);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            AssignProcessToJobObject(h, HANDLE(child.as_raw_handle())).ok()?;
+            Some(job)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn adopt(_child: &std::process::Child) -> Option<Job> {
+        None
+    }
+
+    fn terminate(&self) {
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Kill the whole tree if we have a job, else just the direct child; then reap it.
+fn kill_tree(job: &Option<Job>, child: &mut std::process::Child) {
+    match job {
+        Some(j) => j.terminate(),
+        None => {
+            let _ = child.kill();
+        }
+    }
+    let _ = child.wait();
 }
 
 pub fn run<I, S>(
@@ -75,6 +139,7 @@ where
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ProcError::NotFound),
         Err(e) => return Err(ProcError::Io(e)),
     };
+    let job = Job::adopt(&child);
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -83,18 +148,39 @@ where
             Ok(Some(s)) => break s,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    // Reader threads are left to finish on their own.
+                    kill_tree(&job, &mut child);
                     return Err(ProcError::TimedOut);
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            Err(e) => return Err(ProcError::Io(e)),
+            Err(e) => {
+                kill_tree(&job, &mut child);
+                return Err(ProcError::Io(e));
+            }
         }
     };
-    let join = |h: Option<JoinHandle<Vec<u8>>>| h.and_then(|h| h.join().ok()).unwrap_or_default();
-    Ok(Output { code: status.code(), stdout: join(out), stderr: join(err) })
+    // A grandchild may still hold the pipes open: bound the reads by the deadline.
+    let mut timed_out = false;
+    let mut collect = |rx: Option<Receiver<Vec<u8>>>| match rx {
+        None => Vec::new(),
+        Some(rx) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(v) => v,
+            Err(RecvTimeoutError::Timeout) => {
+                timed_out = true;
+                Vec::new()
+            }
+            Err(RecvTimeoutError::Disconnected) => Vec::new(),
+        },
+    };
+    let stdout = collect(out);
+    let stderr = collect(err);
+    if timed_out {
+        if let Some(j) = &job {
+            j.terminate();
+        }
+        return Err(ProcError::TimedOut);
+    }
+    Ok(Output { code: status.code(), stdout, stderr })
 }
 
 #[cfg(test)]
@@ -139,5 +225,20 @@ mod tests {
     fn slow_program_times_out() {
         let r = run("ping", ["-n", "6", "127.0.0.1"], None, &[], &[], Duration::from_millis(300));
         assert!(matches!(r, Err(ProcError::TimedOut)));
+    }
+
+    #[test]
+    fn timeout_kills_grandchildren_and_returns_promptly() {
+        let t = Instant::now();
+        let r = run(
+            "cmd",
+            ["/C", "start /b ping -n 30 127.0.0.1 >nul & ping -n 30 127.0.0.1 >nul"],
+            None,
+            &[],
+            &[],
+            Duration::from_millis(500),
+        );
+        assert!(matches!(r, Err(ProcError::TimedOut)));
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
     }
 }
