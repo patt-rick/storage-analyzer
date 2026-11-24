@@ -1,0 +1,195 @@
+//! Windows filesystem primitives: attributes, verbatim paths, bulk listing.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FileIdBothDirectoryInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+
+pub const ATTR_READONLY: u32 = 0x1;
+pub const ATTR_DIRECTORY: u32 = 0x10;
+pub const ATTR_REPARSE_POINT: u32 = 0x400;
+pub const ATTR_OFFLINE: u32 = 0x1000;
+pub const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
+pub const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+/// Cloud placeholder / offline: reading would download, and size isn't local.
+pub const ATTR_NOT_LOCAL: u32 = ATTR_OFFLINE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS;
+/// `CREATE_NO_WINDOW` process creation flag.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Is `path` itself a reparse point (junction, symlink, mount point, cloud
+/// placeholder)? Never follows the link.
+pub fn is_reparse(path: &Path) -> io::Result<bool> {
+    Ok(fs::symlink_metadata(path)?.file_attributes() & ATTR_REPARSE_POINT != 0)
+}
+
+/// NUL-terminated `\\?\` form of an absolute path (long-path safe).
+pub fn verbatim(path: &Path) -> Vec<u16> {
+    let bs = b'\\' as u16;
+    let raw: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .map(|c| if c == b'/' as u16 { bs } else { c })
+        .collect();
+    let mut out: Vec<u16> = Vec::with_capacity(raw.len() + 8);
+    if raw.starts_with(&[bs, bs, b'?' as u16, bs]) {
+        out.extend_from_slice(&raw);
+    } else if raw.starts_with(&[bs, bs]) {
+        out.extend(r"\\?\UNC".encode_utf16());
+        out.extend_from_slice(&raw[1..]);
+    } else {
+        out.extend(r"\\?\".encode_utf16());
+        out.extend_from_slice(&raw);
+    }
+    out.push(0);
+    out
+}
+
+/// One entry of a directory listing.
+pub struct RawEntry {
+    pub name: OsString,
+    pub attributes: u32,
+    /// Bytes allocated on disk (what deleting frees).
+    pub allocation_size: u64,
+    /// NTFS file id; equal for hard links of one file. 0 when unknown.
+    pub file_id: i64,
+}
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// List a directory in bulk without following reparse points. Returns the
+/// volume serial number and the entries (no `.`/`..`).
+pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
+    let wide = verbatim(path);
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .map_err(io::Error::from)?;
+    let h = Handle(h);
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(h.0, &mut info) }.map_err(io::Error::from)?;
+
+    // 64 KiB, 8-byte aligned: each FILE_ID_BOTH_DIR_INFO starts 8-aligned.
+    let mut buf = vec![0u64; 8192];
+    let mut out = Vec::new();
+    loop {
+        let r = unsafe {
+            GetFileInformationByHandleEx(
+                h.0,
+                FileIdBothDirectoryInfo,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+            )
+        };
+        if let Err(e) = r {
+            if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                break;
+            }
+            return Err(e.into());
+        }
+        let base = buf.as_ptr() as *const u8;
+        let mut off = 0usize;
+        loop {
+            // SAFETY: the API wrote a chain of entries into `buf`; `off` follows
+            // NextEntryOffset, which stays inside the buffer.
+            let e = unsafe { &*(base.add(off) as *const FILE_ID_BOTH_DIR_INFO) };
+            let len = (e.FileNameLength / 2) as usize;
+            let name16 = unsafe {
+                std::slice::from_raw_parts(std::ptr::addr_of!(e.FileName) as *const u16, len)
+            };
+            let dot = b'.' as u16;
+            if name16 != [dot] && name16 != [dot, dot] {
+                out.push(RawEntry {
+                    name: OsString::from_wide(name16),
+                    attributes: e.FileAttributes,
+                    allocation_size: e.AllocationSize.max(0) as u64,
+                    file_id: e.FileId,
+                });
+            }
+            if e.NextEntryOffset == 0 {
+                break;
+            }
+            off += e.NextEntryOffset as usize;
+        }
+    }
+    Ok((info.dwVolumeSerialNumber, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{junction, write};
+
+    #[test]
+    fn verbatim_adds_prefix_and_backslashes() {
+        let w = verbatim(Path::new("C:/a/b"));
+        assert_eq!(String::from_utf16_lossy(&w[..w.len() - 1]), r"\\?\C:\a\b");
+        let u = verbatim(Path::new(r"\\srv\share\x"));
+        assert_eq!(String::from_utf16_lossy(&u[..u.len() - 1]), r"\\?\UNC\srv\share\x");
+        let v = verbatim(Path::new(r"\\?\C:\x"));
+        assert_eq!(String::from_utf16_lossy(&v[..v.len() - 1]), r"\\?\C:\x");
+    }
+
+    #[test]
+    fn junction_is_reparse_dir_is_not() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = t.path().join("link");
+        junction(&link, &real);
+        assert!(!is_reparse(&real).unwrap());
+        assert!(is_reparse(&link).unwrap());
+    }
+
+    #[test]
+    fn list_dir_reports_files_dirs_and_allocation() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("big.bin"), 100_000);
+        fs::create_dir(t.path().join("sub")).unwrap();
+        let (_vol, entries) = list_dir(t.path()).unwrap();
+        assert_eq!(entries.len(), 2, "no . or .. entries");
+        let big = entries.iter().find(|e| e.name == "big.bin").unwrap();
+        assert!(big.allocation_size >= 100_000);
+        assert_eq!(big.attributes & ATTR_DIRECTORY, 0);
+        let sub = entries.iter().find(|e| e.name == "sub").unwrap();
+        assert_ne!(sub.attributes & ATTR_DIRECTORY, 0);
+    }
+
+    #[test]
+    fn hard_links_share_a_file_id() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("a"), 10_000);
+        fs::hard_link(t.path().join("a"), t.path().join("b")).unwrap();
+        let (_vol, entries) = list_dir(t.path()).unwrap();
+        let a = entries.iter().find(|e| e.name == "a").unwrap();
+        let b = entries.iter().find(|e| e.name == "b").unwrap();
+        assert_eq!(a.file_id, b.file_id);
+        assert_ne!(a.file_id, 0);
+    }
+}

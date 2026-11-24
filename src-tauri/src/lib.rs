@@ -3,6 +3,9 @@ mod commands;
 mod drives;
 mod exclude;
 mod model;
+mod platform;
+#[cfg(test)]
+mod testutil;
 mod queries;
 mod scan;
 
