@@ -1,0 +1,171 @@
+//! What deleting a folder would free: allocated bytes, hard-linked files counted
+//! once per scan, links and cloud placeholders skipped.
+
+use std::collections::HashSet;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use crate::platform::{self, ATTR_DIRECTORY, ATTR_NOT_LOCAL, ATTR_REPARSE_POINT};
+
+/// (volume serial, file id) pairs already counted in this scan.
+#[derive(Default)]
+pub struct Seen {
+    ids: Mutex<HashSet<(u32, i64)>>,
+}
+
+pub struct Measured {
+    pub bytes: u64,
+    pub files: u64,
+    /// Folder has a `.pnpm` child: files are hard links into the pnpm store.
+    pub pnpm: bool,
+    /// A `.git` folder or file exists somewhere inside: a repository whose
+    /// work the parent repo can't see. Such a folder is never deleted.
+    pub has_git: bool,
+}
+
+/// The identity used to de-duplicate hard links, or `None` when the file id
+/// can't be trusted. Id 0 (FAT, some network shares) and -1 (u64::MAX; ReFS /
+/// Dev Drive placeholder) are not unique, so those files are counted every time.
+fn dedupe_key(vol: u32, id: i64) -> Option<(u32, i64)> {
+    if id == 0 || id == -1 {
+        None
+    } else {
+        Some((vol, id))
+    }
+}
+
+pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measured> {
+    let pnpm = dir.join(".pnpm").is_dir();
+    let mut has_git = false;
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let (vol, entries) = match platform::list_dir(&d) {
+            Ok(x) => x,
+            Err(e) if d == dir => return Err(e),
+            Err(_) => continue, // unreadable subfolder: not counted
+        };
+        let mut fresh: Vec<(i64, u64)> = Vec::new();
+        for e in entries {
+            if e.name.eq_ignore_ascii_case(".git") {
+                has_git = true;
+            }
+            if e.attributes & ATTR_REPARSE_POINT != 0 {
+                continue;
+            }
+            if e.attributes & ATTR_DIRECTORY != 0 {
+                stack.push(d.join(&e.name));
+                continue;
+            }
+            if e.attributes & ATTR_NOT_LOCAL != 0 {
+                continue;
+            }
+            fresh.push((e.file_id, e.allocation_size));
+        }
+        let mut ids = seen.ids.lock().unwrap();
+        for (id, sz) in fresh {
+            let counted = match dedupe_key(vol, id) {
+                Some(k) => ids.insert(k),
+                None => true,
+            };
+            if counted {
+                bytes += sz;
+                files += 1;
+            }
+        }
+    }
+    Ok(Measured { bytes, files, pnpm, has_git })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{junction, tmp, write};
+    use std::fs;
+
+    fn size(p: &Path) -> Measured {
+        size_of(p, &Seen::default(), &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn unreliable_file_ids_are_never_deduplicated() {
+        assert_eq!(dedupe_key(1, 0), None);
+        assert_eq!(dedupe_key(1, -1), None);
+        assert_eq!(dedupe_key(1, 42), Some((1, 42)));
+    }
+
+    #[test]
+    fn git_repo_at_any_depth_is_flagged() {
+        let (_g, t) = tmp();
+        write(&t.join("a.js"), 10);
+        assert!(!size(&t).has_git);
+        fs::create_dir_all(t.join("deep/clone/.git")).unwrap();
+        assert!(size(&t).has_git);
+        let (_g2, t2) = tmp();
+        write(&t2.join("wt/.git"), 10); // worktree-style .git file
+        assert!(size(&t2).has_git);
+    }
+
+    #[test]
+    fn sums_allocated_size_recursively() {
+        let (_g, t) = tmp();
+        write(&t.join("a.bin"), 100_000);
+        write(&t.join("sub/b.bin"), 50_000);
+        let s = size(&t);
+        assert!(s.bytes >= 150_000);
+        assert_eq!(s.files, 2);
+    }
+
+    #[test]
+    fn hard_links_count_once() {
+        let (_g, t) = tmp();
+        write(&t.join("a.bin"), 100_000);
+        let before = size(&t).bytes;
+        fs::hard_link(t.join("a.bin"), t.join("b.bin")).unwrap();
+        assert_eq!(size(&t).bytes, before);
+    }
+
+    #[test]
+    fn hard_links_count_once_across_candidates() {
+        let (_g, t) = tmp();
+        write(&t.join("x/a.bin"), 100_000);
+        fs::create_dir(t.join("y")).unwrap();
+        fs::hard_link(t.join("x/a.bin"), t.join("y/a.bin")).unwrap();
+        let seen = Seen::default();
+        let no = AtomicBool::new(false);
+        let x = size_of(&t.join("x"), &seen, &no).unwrap().bytes;
+        let y = size_of(&t.join("y"), &seen, &no).unwrap().bytes;
+        assert!(x >= 100_000);
+        assert_eq!(y, 0);
+    }
+
+    #[test]
+    fn does_not_follow_junctions() {
+        let (_g, t) = tmp();
+        write(&t.join("outside/big.bin"), 500_000);
+        let c = t.join("cand");
+        fs::create_dir(&c).unwrap();
+        junction(&c.join("link"), &t.join("outside"));
+        assert_eq!(size(&c).bytes, 0);
+    }
+
+    #[test]
+    fn pnpm_layout_is_flagged() {
+        let (_g, t) = tmp();
+        fs::create_dir_all(t.join(".pnpm")).unwrap();
+        assert!(size(&t).pnpm);
+    }
+
+    #[test]
+    fn missing_folder_is_an_error_and_cancel_is_an_error() {
+        let (_g, t) = tmp();
+        assert!(size_of(&t.join("nope"), &Seen::default(), &AtomicBool::new(false)).is_err());
+        write(&t.join("a"), 10);
+        assert!(size_of(&t, &Seen::default(), &AtomicBool::new(true)).is_err());
+    }
+}
