@@ -54,6 +54,7 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     }
 }
 
+#[cfg(test)]
 pub fn pre_ticked(c: &Candidate, now: i64, age_days: u32) -> bool {
     tick_decision(c, now, age_days).is_ok()
 }

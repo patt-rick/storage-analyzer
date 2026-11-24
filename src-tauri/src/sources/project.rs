@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use crate::exclude::Excluder;
 use crate::platform::{self, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
-use crate::rules::{self, Rule};
+use crate::rules;
 
 /// Canonical long-name form without the `\\?\` prefix: resolves 8.3 short
 /// names, `subst`/mapped drives, case and `/`. Fails if the path can't be
@@ -117,7 +117,6 @@ impl SkipSet {
 
 pub struct Found {
     pub path: PathBuf,
-    pub rule: &'static Rule,
 }
 
 #[derive(Default)]
@@ -210,7 +209,7 @@ fn walk(
         }
         if let Some(rule) = rules::rule_for(name) {
             if rule.marker_present(file_names.iter().copied()) {
-                on_found(Found { path: path.clone(), rule });
+                on_found(Found { path: path.clone() });
                 continue;
             }
         }

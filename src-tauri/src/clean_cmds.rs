@@ -1,0 +1,250 @@
+//! Tauri commands for the Clean tab. Scans and cleans run on worker threads and
+//! report through events; they are mutually exclusive.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::clean;
+use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
+use crate::sources::project::{norm, SkipSet};
+use crate::store::{HistoryEntry, Settings, Store};
+use crate::sweep::{self, ScanInput, ScanSink};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    Idle,
+    Scanning,
+    Cleaning,
+}
+
+pub struct AppState {
+    store: Store,
+    busy: Mutex<Busy>,
+    cancel: Mutex<Arc<AtomicBool>>,
+    last: Mutex<Option<ScanResult>>,
+}
+
+impl AppState {
+    pub fn new(store: Store) -> Self {
+        AppState {
+            store,
+            busy: Mutex::new(Busy::Idle),
+            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            last: Mutex::new(None),
+        }
+    }
+
+    fn claim(&self, what: Busy) -> Result<(), String> {
+        let mut b = self.busy.lock().unwrap();
+        if *b != Busy::Idle {
+            return Err("Sweep is busy; wait for the current scan or clean to finish".into());
+        }
+        *b = what;
+        Ok(())
+    }
+}
+
+/// Sets the state back to Idle when dropped, even on panic.
+struct IdleOnDrop(Arc<AppState>);
+impl Drop for IdleOnDrop {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap_or_else(|e| e.into_inner()) = Busy::Idle;
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateFound<'a> {
+    scan_id: &'a str,
+    candidate: &'a Candidate,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateSized<'a> {
+    scan_id: &'a str,
+    id: &'a str,
+    size: u64,
+    note: Option<&'a str>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanDone {
+    scan_id: String,
+    skipped_dirs: u64,
+    cancelled: bool,
+}
+
+struct EventSink {
+    app: AppHandle,
+    scan_id: String,
+}
+
+impl ScanSink for EventSink {
+    fn found(&self, c: &Candidate) {
+        let _ = self.app.emit("candidate-found", CandidateFound { scan_id: &self.scan_id, candidate: c });
+    }
+    fn sized(&self, id: &str, size: u64, note: Option<&str>) {
+        let _ = self
+            .app
+            .emit("candidate-sized", CandidateSized { scan_id: &self.scan_id, id, size, note });
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
+    state.store.load_settings()
+}
+
+#[tauri::command]
+pub fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -> Result<(), String> {
+    state.store.save_settings(&settings).map_err(|e| e.to_string())
+}
+
+/// Latest results, with the current exclusions applied (so "Never sweep this"
+/// sticks across reloads and restarts).
+#[tauri::command]
+pub fn get_results(state: State<'_, Arc<AppState>>) -> Option<ScanResult> {
+    let mut r = {
+        let mut last = state.last.lock().unwrap();
+        if last.is_none() {
+            *last = state.store.load_last_scan();
+        }
+        last.clone()?
+    };
+    let settings = state.store.load_settings();
+    let skip = SkipSet::new(
+        settings.path_exclusions.iter().map(PathBuf::from),
+        &settings.name_exclusions,
+        None,
+    );
+    for c in r.candidates.iter_mut() {
+        let path = norm(&PathBuf::from(&c.path));
+        if c.eligible && (skip.skips_path(&path) || skip.skips_name(&c.folder)) {
+            c.eligible = false;
+            c.pre_ticked = false;
+            c.tick_reason = None;
+            c.reason = Some("Excluded by you".into());
+        }
+    }
+    Some(r)
+}
+
+/// Start a scan with a caller-chosen id (so the UI can match events that
+/// arrive before this call returns).
+#[tauri::command]
+pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
+    state.claim(Busy::Scanning)?;
+    let st: Arc<AppState> = state.inner().clone();
+    let idle = IdleOnDrop(st.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    *st.cancel.lock().unwrap() = cancel.clone();
+    let settings = st.store.load_settings();
+    std::thread::spawn(move || {
+        let input = ScanInput {
+            scan_id: scan_id.clone(),
+            roots: settings.roots.iter().map(PathBuf::from).collect(),
+            skip: SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
+            age_days: settings.age_days,
+            now: now_secs(),
+        };
+        let sink = EventSink { app: app.clone(), scan_id: scan_id.clone() };
+        let result = sweep::run_scan(&input, &cancel, &sink);
+        if !result.cancelled {
+            let _ = st.store.save_last_scan(&result);
+        }
+        let done = ScanDone {
+            scan_id,
+            skipped_dirs: result.skipped_dirs,
+            cancelled: result.cancelled,
+        };
+        *st.last.lock().unwrap() = Some(result);
+        drop(idle);
+        let _ = app.emit("scan-done", done);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn scan_cancel(state: State<'_, Arc<AppState>>) {
+    state.cancel.lock().unwrap().store(true, Ordering::Relaxed);
+}
+
+/// Clean items of the last scan, by id. Paths are never taken from the
+/// caller: every item comes from the backend's own copy of that scan.
+#[tauri::command]
+pub async fn clean(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    scan_id: String,
+    ids: Vec<String>,
+    dry_run: bool,
+) -> Result<Vec<CleanItemResult>, String> {
+    let st: Arc<AppState> = state.inner().clone();
+    // Claim before reading the results, so no scan can replace them between
+    // the check below and the clean.
+    st.claim(Busy::Cleaning)?;
+    let idle = IdleOnDrop(st.clone());
+    let wanted: HashSet<String> = ids.into_iter().collect();
+    let cands: Vec<Candidate> = {
+        let last = st.last.lock().unwrap();
+        let r = last.as_ref().ok_or("No scan yet")?;
+        if r.scan_id != scan_id {
+            return Err("These results are out of date. Rescan first.".into());
+        }
+        r.candidates.iter().filter(|c| wanted.contains(&c.id)).cloned().collect()
+    };
+    if cands.len() != wanted.len() {
+        return Err("Some items are not in the current scan. Rescan first.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _idle = idle;
+        let settings = st.store.load_settings();
+        // The mode the user confirmed, or dry run if settings say so: a
+        // mismatch can only make the clean safer.
+        let dry = dry_run || settings.dry_run;
+        let skip = SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions);
+        // History is written per item as it finishes, so a crash mid-clean
+        // still records the deletes that already happened. The lock keeps
+        // lines from the 4 workers whole.
+        let history_lock = Mutex::new(());
+        let results = clean::run_clean(&cands, &skip, dry, &|r| {
+            {
+                let _g = history_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = st.store.append_history(&[HistoryEntry {
+                    at: now_secs(),
+                    path: r.id.clone(),
+                    outcome: r.outcome.clone(),
+                    dry_run: dry,
+                }]);
+            }
+            let _ = app.emit("clean-progress", r);
+        });
+
+        // Drop freed items from the stored results; shrink partial ones.
+        let mut last = st.last.lock().unwrap();
+        if let Some(scan) = last.as_mut() {
+            for r in &results {
+                match &r.outcome {
+                    CleanOutcome::Freed { .. } => scan.candidates.retain(|c| c.id != r.id),
+                    CleanOutcome::Partial { freed, .. } => {
+                        if let Some(c) = scan.candidates.iter_mut().find(|c| c.id == r.id) {
+                            c.size = c.size.map(|s| s.saturating_sub(*freed));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let _ = st.store.save_last_scan(scan);
+        }
+        results
+    })
+    .await
+    .map_err(|e| format!("clean task failed: {e}"))
+}
