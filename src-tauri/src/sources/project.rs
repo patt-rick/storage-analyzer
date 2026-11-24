@@ -480,7 +480,7 @@ mod tests {
         assert!(skip.skips_path(&root.join("a").join("x")));
         assert!(!skip.skips_path(&root.join("b")));
         assert!(skip.skips_any_name(&root.join("keep").join("x")));
-        assert!(!skip.skips_path(Path::new(r"\srv\share\code")), "blank entry ignored");
+        assert!(!skip.skips_path(Path::new(r"\\srv\share\code")), "blank entry ignored");
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let npm = norm(Path::new(&local)).join("npm-cache");
             assert!(SkipSet::standard(&[], &[]).skips_path(&npm), "setup: protected for projects");
