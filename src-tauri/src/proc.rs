@@ -107,15 +107,22 @@ fn kill_tree(job: &Option<Job>, child: &mut std::process::Child) {
 
 /// Minimum wait for output after the child exits.
 const READ_GRACE: Duration = Duration::from_millis(50);
+/// How long a tool's output may stay open after the tool itself exited (a
+/// grandchild holding the pipes) before the job is ended.
+const TOOL_PIPE_WAIT: Duration = Duration::from_secs(3);
 
-pub fn run<I, S>(
-    program: &str,
-    args: I,
-    cwd: Option<&Path>,
-    env: &[(&str, &str)],
-    remove_env: &[&str],
-    timeout: Duration,
-) -> Result<Output, ProcError>
+/// What to do when the child has exited but its output pipes stay open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterExit {
+    /// The output is parsed (git): incomplete output is never a result, so
+    /// wait up to the deadline, then `TimedOut`.
+    CompleteOutput,
+    /// Only the exit status matters (cache tools): wait `TOOL_PIPE_WAIT`,
+    /// then end the job and return the status with the output read so far.
+    StatusOnly,
+}
+
+fn command<I, S>(program: &OsStr, args: I, cwd: Option<&Path>, env: &[(&str, &str)], remove_env: &[&str]) -> Command
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -139,6 +146,26 @@ where
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(crate::platform::CREATE_NO_WINDOW);
     }
+    cmd
+}
+
+pub fn run<I, S>(
+    program: &str,
+    args: I,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    remove_env: &[&str],
+    timeout: Duration,
+) -> Result<Output, ProcError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let cmd = command(OsStr::new(program), args, cwd, env, remove_env);
+    wait_output(cmd, timeout, AfterExit::CompleteOutput)
+}
+
+fn wait_output(mut cmd: Command, timeout: Duration, after_exit: AfterExit) -> Result<Output, ProcError> {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ProcError::NotFound),
@@ -164,32 +191,42 @@ where
             }
         }
     };
-    // A grandchild may still hold the pipes open: bound the reads by the
-    // deadline, with a short grace so a child exiting right at the deadline
-    // still has its output collected.
-    let mut timed_out = false;
-    let mut collect = |rx: Option<Receiver<Vec<u8>>>| match rx {
-        None => Vec::new(),
-        Some(rx) => match rx.recv_timeout(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(READ_GRACE),
-        ) {
-            Ok(v) => v,
-            Err(RecvTimeoutError::Timeout) => {
-                timed_out = true;
-                Vec::new()
-            }
-            Err(RecvTimeoutError::Disconnected) => Vec::new(),
-        },
+    // A grandchild may still hold the pipes open: bound the reads, with a
+    // short grace so a child exiting right at the deadline still has its
+    // output collected.
+    let read_until = match after_exit {
+        AfterExit::CompleteOutput => deadline,
+        AfterExit::StatusOnly => Instant::now() + TOOL_PIPE_WAIT,
     };
-    let stdout = collect(out);
-    let stderr = collect(err);
-    if timed_out {
+    let wait = |rx: &Receiver<Vec<u8>>, until: Instant| {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now()).max(READ_GRACE))
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut pending = Vec::new();
+    for (rx, buf) in [(out, &mut stdout), (err, &mut stderr)] {
+        let Some(rx) = rx else { continue };
+        match wait(&rx, read_until) {
+            Ok(v) => *buf = v,
+            Err(RecvTimeoutError::Timeout) => pending.push((rx, buf)),
+            Err(RecvTimeoutError::Disconnected) => {}
+        }
+    }
+    if !pending.is_empty() {
+        // End the grandchildren; their pipes then close.
         if let Some(j) = &job {
             j.terminate();
         }
-        return Err(ProcError::TimedOut);
+        if after_exit == AfterExit::CompleteOutput {
+            return Err(ProcError::TimedOut);
+        }
+        // The tool itself finished: its status stands. Collect what the
+        // ended grandchildren leave in the pipes, briefly.
+        let until = Instant::now() + Duration::from_secs(1);
+        for (rx, buf) in pending {
+            if let Ok(v) = wait(&rx, until) {
+                *buf = v;
+            }
+        }
     }
     Ok(Output { code: status.code(), stdout, stderr })
 }
@@ -198,11 +235,11 @@ where
 #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// Find `name` on `PATH` the way a command prompt would run it: in each
-/// folder in turn, `name.exe`, then `name.cmd`, then `name.bat` (npm, pnpm
-/// and yarn install `.cmd` shims). Relative `PATH` entries are skipped (they
-/// would resolve against the working folder), and so are entries inside a
-/// project (`inside_a_project`).
+/// Find `name` on `PATH`: in each folder in turn, `name.exe`, then
+/// `name.cmd`, then `name.bat` (npm, pnpm and yarn install `.cmd` shims).
+/// This is Sweep's own order, not a command prompt's (which follows
+/// `PATHEXT`: `.bat` before `.cmd`). Only the entries `search_path` keeps are
+/// searched.
 #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn which(name: &str) -> Option<PathBuf> {
     which_in(name, &std::env::var_os("PATH")?)
@@ -210,10 +247,33 @@ pub fn which(name: &str) -> Option<PathBuf> {
 
 #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn which_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path_var)
-        .filter(|d| d.is_absolute() && !inside_a_project(d))
+    search_path(path_var)
+        .into_iter()
         .flat_map(|d| ["exe", "cmd", "bat"].map(|ext| d.join(format!("{name}.{ext}"))))
         .find(|p| present(std::fs::metadata(p).map(|m| m.is_file())))
+}
+
+/// The `PATH` entries Sweep searches, and the only ones a tool inherits:
+/// absolute (a relative entry would resolve against the working folder), not
+/// inside a project (`inside_a_project`) and not a virtualenv's folder.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn search_path(path_var: &OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(path_var)
+        .filter(|d| d.is_absolute() && !inside_a_project(d) && !in_a_virtualenv(d))
+        .collect()
+}
+
+/// `PATH` for a tool: `search_path`'s entries, so a shim's own `node`
+/// lookup can't reach `node_modules\.bin`. An entry that can't be written
+/// back into a `PATH` (a `;` or `"` in it) is left out.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn tool_path(path_var: Option<&OsStr>) -> OsString {
+    let entries = path_var.map(search_path).unwrap_or_default();
+    let ok = entries.into_iter().filter(|d| {
+        let s = d.to_string_lossy();
+        !s.contains(';') && !s.contains('"')
+    });
+    std::env::join_paths(ok).unwrap_or_default()
 }
 
 /// A `PATH` entry that is repository content: a `node_modules` folder
@@ -224,6 +284,15 @@ fn inside_a_project(dir: &Path) -> bool {
     dir.components().any(|c| {
         let n = c.as_os_str().to_string_lossy();
         ["node_modules", ".venv", "venv"].iter().any(|x| n.eq_ignore_ascii_case(x))
+    })
+}
+
+/// A virtualenv's `Scripts` folder, whatever the env is called: its parent
+/// holds `pyvenv.cfg`. If that can't be checked, it counts as one.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn in_a_virtualenv(dir: &Path) -> bool {
+    dir.parent().is_some_and(|p| {
+        !std::fs::symlink_metadata(p.join("pyvenv.cfg")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     })
 }
 
@@ -266,12 +335,14 @@ pub fn names_with_prefixes(
     Ok(out)
 }
 
-/// A `.cmd`/`.bat` program, which std runs through `cmd.exe`.
+/// A `.cmd`/`.bat` program, which std runs through `cmd.exe`. Like std,
+/// trailing dots and spaces are ignored (`x.cmd.` and `x.cmd ` are batch).
 #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn is_batch(program: &Path) -> bool {
-    program
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    let Some(name) = program.file_name() else { return false };
+    let name = name.to_string_lossy();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.ends_with(".cmd") || name.ends_with(".bat")
 }
 
 /// Finding and running the tools that clean caches. A trait so tests can
@@ -281,7 +352,9 @@ pub trait Tools: Send + Sync {
     fn find(&self, name: &str) -> Option<PathBuf>;
     /// Run `program` (a path from `find`) in `cwd` with `TOOL_TIMEOUT`, no
     /// console window, every inherited variable starting with one of
-    /// `remove_prefixes` removed, then `env` set.
+    /// `remove_prefixes` removed, then `env` set, and `PATH` cut down to the
+    /// entries `which` searches. Once the program exits, its status is the
+    /// result: a grandchild still holding its output is ended shortly after.
     fn run(
         &self,
         program: &Path,
@@ -308,34 +381,54 @@ impl Tools for SystemTools {
         env: &[(&str, &str)],
         remove_prefixes: &[&str],
     ) -> Result<Output, ProcError> {
-        // std (Rust >= 1.77) runs `.cmd`/`.bat` as `cmd.exe /e:ON /v:OFF /d /c`
-        // (`/d`: no registry AutoRun) with escaped arguments: each is quoted,
-        // `%` is neutralised, and an argument it can't escape is refused
-        // (`InvalidInput`). `/v:OFF` makes `!` plain text. The script path
-        // itself is only quoted, which stops `& | < > ^ ( )` but not `%VAR%`
-        // expansion, so a batch path containing `%` is refused here rather
-        // than run as some other path.
-        let Some(p) = program.to_str() else {
-            return Err(ProcError::Io(io::Error::other("program path is not valid Unicode")));
-        };
-        if !program.is_absolute() {
-            return Err(ProcError::Io(io::Error::other("program path is not absolute")));
-        }
-        if is_batch(program) && p.contains('%') {
-            return Err(ProcError::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "program path contains % and would be expanded by cmd.exe",
-            )));
-        }
-        #[cfg(test)]
-        let _env = crate::testutil::env_read_guard();
-        let names = names_with_prefixes(std::env::vars_os().map(|(k, _)| k), remove_prefixes)
-            .map_err(|e| ProcError::Io(io::Error::other(e)))?;
-        let remove: Vec<&str> = names.iter().map(String::as_str).collect();
-        // `run` removes first, then sets `env`: a pin like `NUGET_PACKAGES`
-        // survives the `NUGET_` family being cleared.
-        run(p, args, Some(cwd), env, &remove, TOOL_TIMEOUT)
+        run_tool(program, args, cwd, env, remove_prefixes, std::env::var_os("PATH").as_deref())
     }
+}
+
+fn refuse(why: &str) -> ProcError {
+    ProcError::Io(io::Error::new(io::ErrorKind::InvalidInput, why))
+}
+
+/// `SystemTools::run` with the inherited `PATH` passed in (`path_var`).
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn run_tool(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(&str, &str)],
+    remove_prefixes: &[&str],
+    path_var: Option<&OsStr>,
+) -> Result<Output, ProcError> {
+    // std (Rust >= 1.77) runs `.cmd`/`.bat` as `cmd.exe /e:ON /v:OFF /d /c`
+    // (`/d`: no registry AutoRun) with escaped arguments: each is quoted,
+    // `%` is neutralised, and an argument it can't escape is refused
+    // (`InvalidInput`). `/v:OFF` makes `!` plain text. The script path itself
+    // is only quoted, which stops `& | < > ^ ( )` but not `%VAR%` expansion,
+    // so a path containing `%` is refused, whatever its extension (std treats
+    // `x.cmd.` and `x.cmd ` as batch too). A `"` in an argument is refused for
+    // a batch program: cmd.exe's quoting can't carry it safely.
+    let Some(p) = program.to_str() else {
+        return Err(ProcError::Io(io::Error::other("program path is not valid Unicode")));
+    };
+    if !program.is_absolute() {
+        return Err(ProcError::Io(io::Error::other("program path is not absolute")));
+    }
+    if p.contains('%') {
+        return Err(refuse("program path contains % and would be expanded by cmd.exe"));
+    }
+    if is_batch(program) && args.iter().any(|a| a.contains('"')) {
+        return Err(refuse("an argument contains a double quote and the program is a batch file"));
+    }
+    #[cfg(test)]
+    let _env = crate::testutil::env_read_guard();
+    let names = names_with_prefixes(std::env::vars_os().map(|(k, _)| k), remove_prefixes)
+        .map_err(|e| ProcError::Io(io::Error::other(e)))?;
+    let remove: Vec<&str> = names.iter().map(String::as_str).collect();
+    // `command` removes first, then sets `env`: a pin like `NUGET_PACKAGES`
+    // survives the `NUGET_` family being cleared.
+    let mut cmd = command(OsStr::new(p), args, Some(cwd), env, &remove);
+    cmd.env("PATH", tool_path(path_var));
+    wait_output(cmd, TOOL_TIMEOUT, AfterExit::StatusOnly)
 }
 
 #[cfg(test)]
@@ -500,7 +593,9 @@ mod tests {
 
     #[test]
     fn exited_child_with_grandchild_holding_the_pipe_times_out_promptly() {
-        // cmd exits at once; the background ping inherits stdout and keeps it open.
+        // cmd exits at once; the background ping inherits stdout and keeps it
+        // open. `run` (git) parses the output, so incomplete output is an
+        // error, never a result.
         let t = Instant::now();
         let r = run(
             "cmd",
@@ -512,6 +607,23 @@ mod tests {
         );
         assert!(matches!(r, Err(ProcError::TimedOut)));
         assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_tool_whose_grandchild_holds_the_pipe_returns_its_status_promptly() {
+        // The shim exits at once with code 3; the background ping inherits
+        // stdout and keeps it open. A lingering grandchild must not turn the
+        // tool's result into a timeout, nor hold the clean for the whole
+        // 15 minutes: the job is ended a few seconds after the tool exits.
+        let (_t, root) = tmp();
+        let shim = root.join("shim.cmd");
+        fs::write(&shim, "@echo started\r\n@start /b ping -n 60 127.0.0.1\r\n@exit /b 3\r\n").unwrap();
+        let t = Instant::now();
+        let o = SystemTools.run(&shim, &[], &root, &[], &[]).unwrap();
+        assert_eq!(o.code, Some(3));
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains("started"), "{out}");
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
     }
 
     #[test]
@@ -544,6 +656,10 @@ mod tests {
         for a in ["c^d", "%SWEEP_META%", "!SWEEP_META!", "e|f", "(g)<h>"] {
             assert!(out.contains(a), "{a} not literal: {out}");
         }
+        // The trailing backslash must not escape the closing quote: a program
+        // parsing its command line (node, python) would merge the arguments.
+        // std doubles it, so the program reads `C:\a b\c & d\` back.
+        assert!(out.trim_end().ends_with(r#""C:\a b\c & d\\""#), "trailing backslash: {out}");
     }
 
     #[test]
@@ -604,5 +720,71 @@ mod tests {
         write(&root.join("a").join("npm.cmd"), 1);
         let path = std::env::join_paths([root.join("a")]).unwrap();
         assert_eq!(which_in("npm", &path), Some(root.join("a").join("npm.cmd")));
+    }
+    #[test]
+    fn which_skips_any_named_virtualenv() {
+        let (_t, root) = tmp();
+        let env = root.join("tools-env");
+        write(&env.join("pyvenv.cfg"), 1);
+        write(&env.join("Scripts").join("pip.exe"), 1);
+        write(&root.join("sys").join("pip.exe"), 1);
+        let path = std::env::join_paths([env.join("Scripts"), root.join("sys")]).unwrap();
+        assert_eq!(which_in("pip", &path), Some(root.join("sys").join("pip.exe")));
+    }
+
+    #[test]
+    fn tools_get_only_the_path_entries_which_searches() {
+        // A shim's own `node` lookup must never reach `node_modules\.bin`.
+        let (_t, root) = tmp();
+        let shim = root.join("shim.cmd");
+        fs::write(&shim, "@echo [%PATH%]\r\n").unwrap();
+        let env = root.join("env");
+        write(&env.join("pyvenv.cfg"), 1);
+        let ok = root.join("ok");
+        fs::create_dir_all(&ok).unwrap();
+        let path = std::env::join_paths([
+            root.join("p").join("node_modules").join(".bin"),
+            PathBuf::from("rel"),
+            env.join("Scripts"),
+            ok.clone(),
+        ])
+        .unwrap();
+        let o = run_tool(&shim, &[], &root, &[], &[], Some(&path)).unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains(&format!("[{}]", ok.display())), "{out}");
+    }
+
+    #[test]
+    fn batch_programs_refuse_arguments_with_quotes() {
+        let (_t, root) = tmp();
+        let shim = root.join("shim.cmd");
+        fs::write(&shim, "@type nul>ran.txt\r\n").unwrap();
+        let r = SystemTools.run(&shim, &["a\"b".to_string()], &root, &[], &[]);
+        assert!(matches!(r, Err(ProcError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidInput), "not refused");
+        assert!(!root.join("ran.txt").exists());
+    }
+
+    #[test]
+    fn percent_in_any_program_path_is_refused() {
+        // std runs `x.cmd.` and `x.cmd ` as batch files too.
+        let (_t, root) = tmp();
+        let dir = root.join("p%SWEEP_SET%q");
+        for name in ["tool.exe", "shim.cmd.", "shim.cmd ", "shim"] {
+            let r = SystemTools.run(&dir.join(name), &[], &root, &[], &[]);
+            assert!(
+                matches!(r, Err(ProcError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidInput),
+                "{name} not refused"
+            );
+        }
+    }
+
+    #[test]
+    fn batch_detection_ignores_trailing_dots_and_spaces() {
+        for b in ["x.cmd", "x.CMD", "x.bat", "x.cmd.", "x.cmd ", "x.bat. .", "x.Bat  "] {
+            assert!(is_batch(Path::new(b)), "{b}");
+        }
+        for n in ["x.exe", "x.cmdx", "cmd", "x.cmd.exe"] {
+            assert!(!is_batch(Path::new(n)), "{n}");
+        }
     }
 }

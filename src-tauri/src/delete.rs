@@ -1,13 +1,16 @@
 //! Permanent folder delete. `std::fs::remove_dir_all` on Windows removes links
 //! as links (never follows a junction or symlink) and resists path swaps.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::model::CleanOutcome;
 use crate::platform;
+use crate::safety;
 use crate::size;
 
 pub fn delete_tree(path: &Path) -> io::Result<()> {
@@ -42,6 +45,50 @@ pub fn delete_counted(path: &Path, before: u64) -> CleanOutcome {
 #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 static ASIDE: AtomicU64 = AtomicU64::new(0);
 
+/// A free sibling name to move `name` aside to:
+/// `<name>.sweep-deleting-<pid>-<stamp>-<n>`. The timestamp keeps names from
+/// an earlier run (same pid after a reboot) apart; the counter moves past any
+/// name already taken, so an existing entry is never replaced. A name whose
+/// presence can't be read counts as taken. `None` if no free name is found.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn aside_path(parent: &Path, name: &OsStr, stamp: u64, counter: &AtomicU64) -> Option<PathBuf> {
+    let pid = std::process::id();
+    (0..1000).find_map(|_| {
+        let mut n = name.to_os_string();
+        n.push(format!(".sweep-deleting-{pid}-{stamp}-{}", counter.fetch_add(1, Ordering::Relaxed)));
+        let p = parent.join(n);
+        fs::symlink_metadata(&p).is_err_and(|e| e.kind() == io::ErrorKind::NotFound).then_some(p)
+    })
+}
+
+/// Why the first rename failed. Only errors that mean "something has it
+/// open" are reported as in use.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn move_aside_error(e: &io::Error) -> String {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    match e.raw_os_error() {
+        _ if e.kind() == io::ErrorKind::NotFound => "No longer exists".into(),
+        Some(ACCESS_DENIED | SHARING_VIOLATION | LOCK_VIOLATION) => {
+            format!("In use; close the program using it and try again ({e})")
+        }
+        _ => format!("Couldn't move it aside to delete it ({e})"),
+    }
+}
+
+/// Move `aside` back to `path` after a check failed, and skip with `why`.
+/// If it can't go back, the reason says where it now is.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+fn put_back(aside: &Path, path: &Path, why: &str) -> CleanOutcome {
+    match fs::rename(aside, path) {
+        Ok(()) => CleanOutcome::Skipped { reason: why.into() },
+        Err(e) => CleanOutcome::Skipped {
+            reason: format!("{why}; couldn't move it back ({e}), it is now at {}", aside.display()),
+        },
+    }
+}
+
 /// Delete a cache folder its tool would trust even half-deleted (Cargo's
 /// `.cargo-ok`, Gradle's layout): move it aside in one rename, then delete the
 /// moved copy. If something inside is in use, the rename fails and nothing is
@@ -52,20 +99,23 @@ pub fn delete_moved_aside(path: &Path, before: u64) -> CleanOutcome {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return CleanOutcome::Skipped { reason: "Not a folder Sweep can move".into() };
     };
-    let mut aside_name = name.to_os_string();
-    aside_name.push(format!(".sweep-deleting-{}-{}", std::process::id(), ASIDE.fetch_add(1, Ordering::Relaxed)));
-    let aside = parent.join(aside_name);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let Some(aside) = aside_path(parent, name, stamp, &ASIDE) else {
+        return CleanOutcome::Skipped { reason: "Couldn't find a free name to move it aside".into() };
+    };
     if let Err(e) = fs::rename(path, &aside) {
-        return CleanOutcome::Skipped { reason: format!("In use; close the program using it and try again ({e})") };
+        return CleanOutcome::Skipped { reason: move_aside_error(&e) };
     }
     // The rename moved whatever sat at `path`. A link swapped in after the
-    // last check moves as a link: put it back, touch nothing.
-    match platform::is_reparse(&aside) {
-        Ok(false) => {}
-        _ => {
-            let _ = fs::rename(&aside, path);
-            return CleanOutcome::Skipped { reason: "Moved or replaced since the scan".into() };
-        }
+    // last check moves as a link, and a link swapped onto an ancestor means
+    // the move happened somewhere else: put it back, touch nothing.
+    let moved_a_link = match platform::is_reparse(&aside) {
+        Ok(false) => None,
+        Ok(true) => Some("Moved or replaced since the scan"),
+        Err(_) => Some("Path can't be read"),
+    };
+    if let Some(why) = moved_a_link.or_else(|| safety::no_links_on_path(&aside).err()) {
+        return put_back(&aside, path, why);
     }
     match delete_counted(&aside, before) {
         CleanOutcome::Partial { freed, reason } => CleanOutcome::Partial {
@@ -176,5 +226,73 @@ mod tests {
         assert!(matches!(out, CleanOutcome::Skipped { .. }), "{out:?}");
         assert!(crate::platform::is_reparse(&root.join("cache")).unwrap(), "link put back");
         assert!(root.join("precious").join("keep.txt").exists());
+    }
+
+    #[test]
+    fn an_existing_aside_name_is_never_replaced() {
+        let (_t, root) = tmp();
+        let pid = std::process::id();
+        let taken0 = root.join(format!("cache.sweep-deleting-{pid}-77-0"));
+        write(&taken0.join("someone-elses.txt"), 10);
+        write(&root.join(format!("cache.sweep-deleting-{pid}-77-1")), 10); // a file
+        let counter = AtomicU64::new(0);
+        let got = aside_path(&root, std::ffi::OsStr::new("cache"), 77, &counter).unwrap();
+        assert_eq!(got, root.join(format!("cache.sweep-deleting-{pid}-77-2")));
+        assert!(taken0.join("someone-elses.txt").exists());
+    }
+
+    #[test]
+    fn the_aside_name_carries_a_timestamp() {
+        let (_t, root) = tmp();
+        let pid = std::process::id();
+        let counter = AtomicU64::new(5);
+        let got = aside_path(&root, std::ffi::OsStr::new("cache"), 1_700_000_000, &counter).unwrap();
+        assert_eq!(got, root.join(format!("cache.sweep-deleting-{pid}-1700000000-5")));
+    }
+
+    #[test]
+    fn a_link_that_cant_be_put_back_says_where_it_is() {
+        let (_t, root) = tmp();
+        write(&root.join("precious").join("keep.txt"), 10);
+        let aside = root.join("cache.sweep-deleting-x");
+        junction(&aside, &root.join("precious"));
+        // Something new already sits at the cache path: the put-back fails.
+        write(&root.join("cache").join("new.txt"), 10);
+        let out = put_back(&aside, &root.join("cache"), "Moved or replaced since the scan");
+        assert!(
+            matches!(&out, CleanOutcome::Skipped { reason } if reason.contains(&aside.display().to_string())),
+            "{out:?}"
+        );
+        assert!(root.join("precious").join("keep.txt").exists());
+    }
+
+    #[test]
+    fn a_folder_reached_through_a_linked_ancestor_is_put_back_and_skipped() {
+        let (_t, root) = tmp();
+        write(&root.join("real").join("cache").join("keep.txt"), 10);
+        junction(&root.join("link"), &root.join("real"));
+        let out = delete_moved_aside(&root.join("link").join("cache"), 10);
+        assert!(matches!(&out, CleanOutcome::Skipped { reason } if reason == "Inside a link or cloud folder"), "{out:?}");
+        assert!(root.join("real").join("cache").join("keep.txt").exists());
+        let left: Vec<_> = fs::read_dir(root.join("real")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("cache")], "nothing left aside");
+    }
+
+    #[test]
+    fn a_vanished_folder_is_reported_as_gone_and_other_errors_keep_their_message() {
+        let (_t, root) = tmp();
+        assert_eq!(
+            delete_moved_aside(&root.join("gone"), 1),
+            CleanOutcome::Skipped { reason: "No longer exists".into() }
+        );
+        // The aside name would exceed the 255-character name limit.
+        let long = root.join("a".repeat(250));
+        write(&long.join("x.bin"), 10);
+        let out = delete_moved_aside(&long, 10);
+        assert!(
+            matches!(&out, CleanOutcome::Skipped { reason } if !reason.starts_with("In use") && reason.contains("move it aside")),
+            "{out:?}"
+        );
+        assert!(long.join("x.bin").exists());
     }
 }
