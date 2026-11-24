@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
     getResults: vi.fn(),
     scanStart: vi.fn(),
     scanCancel: vi.fn(),
+    scanStatus: vi.fn(),
     clean: vi.fn(),
     cleanCancel: vi.fn(),
     getSettings: vi.fn(),
@@ -18,6 +19,8 @@ const h = vi.hoisted(() => ({
   },
   scan: null as null | Record<string, unknown>,
   closeBlocked: null as null | (() => void),
+  cleanDone: null as null | (() => void),
+  progress: null as null | ((r: CleanItemResult) => void),
 }));
 
 vi.mock("../api", () => ({
@@ -26,7 +29,14 @@ vi.mock("../api", () => ({
     onFound: () => Promise.resolve(() => {}),
     onSized: () => Promise.resolve(() => {}),
     onDone: () => Promise.resolve(() => {}),
-    onCleanProgress: () => Promise.resolve(() => {}),
+    onCleanProgress: (cb: (r: CleanItemResult) => void) => {
+      h.progress = cb;
+      return Promise.resolve(() => {});
+    },
+    onCleanDone: (cb: () => void) => {
+      h.cleanDone = cb;
+      return Promise.resolve(() => {});
+    },
     onCloseBlocked: (cb: () => void) => {
       h.closeBlocked = cb;
       return Promise.resolve(() => {});
@@ -73,6 +83,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   h.api.getSettings.mockResolvedValue(settings());
+  h.api.scanStatus.mockResolvedValue({ busy: "idle", scanId: null, cleanDone: 0, cleanTotal: 0 });
   h.api.clean.mockResolvedValue({ results: [], notes: [] });
   fakeScan(
     [cand({ id: "a", size: 1000 }), cand({ id: "b", size: 2000, eligible: false, reason: "Excluded by you" })],
@@ -257,6 +268,20 @@ test("a running clean can be stopped after the current items", async () => {
   expect(h.api.cleanCancel).toHaveBeenCalledWith(false);
   await act(async () => finish({ results: [], notes: [] }));
   expect(screen.queryByRole("button", { name: "Stop after current items" })).toBeNull();
+});
+
+test("a clean already running when the page loads is shown, stoppable, until it ends", async () => {
+  h.api.scanStatus.mockResolvedValue({ busy: "cleaning", scanId: null, cleanDone: 2, cleanTotal: 5 });
+  h.api.cleanCancel.mockResolvedValue(undefined);
+  render(<CleanView />);
+  expect(await screen.findByRole("button", { name: "Cleaning 2/5…" })).toBeTruthy();
+  act(() => h.progress!({ id: "x", outcome: { status: "freed", bytes: 1 } }));
+  expect(await screen.findByRole("button", { name: "Cleaning 3/5…" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop after current items" }));
+  expect(h.api.cleanCancel).toHaveBeenCalledWith(false);
+  act(() => h.cleanDone!());
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Cleaning/ })).toBeNull());
+  expect(h.scan!.reload).toHaveBeenCalled();
 });
 
 test("a clean the backend forced into a dry run is summarised as one", async () => {

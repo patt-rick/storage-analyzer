@@ -100,6 +100,43 @@ export function CleanView() {
   const closeMenu = useCallback(() => setMenu(null), []);
   // A second confirm while a clean runs is ignored.
   const reclaiming = useRef(false);
+  // A clean that was already running when this page loaded (a reload
+  // mid-clean): shown from its events, until `clean-done`.
+  const attached = useRef(false);
+  const reload = useRef(scan.reload);
+  reload.current = scan.reload;
+
+  useEffect(() => {
+    let disposed = false;
+    const offs = [
+      events.onCleanProgress(() => {
+        if (attached.current) setCleaning((p) => p && { ...p, done: p.done + 1 });
+      }),
+      events.onCleanDone(() => {
+        if (!attached.current) return;
+        attached.current = false;
+        setCleaning(null);
+        setStopping(false);
+        setCloseOffer(false);
+        void reload.current().catch((e) => setError(String(e)));
+      }),
+    ];
+    // Listening first: a clean ending from here on is seen.
+    void Promise.all(offs)
+      .then(() => api.scanStatus())
+      .then(
+        (st) => {
+          if (disposed || st.busy !== "cleaning" || reclaiming.current) return;
+          attached.current = true;
+          setCleaning({ done: st.cleanDone, total: st.cleanTotal });
+        },
+        () => {},
+      );
+    return () => {
+      disposed = true;
+      offs.forEach((p) => void p.then((off) => off()));
+    };
+  }, []);
 
   // Re-read settings so the dialog shows the mode that will actually run.
   async function openConfirm() {

@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
     getResults: vi.fn(),
     scanStart: vi.fn(),
     scanCancel: vi.fn(),
+    scanStatus: vi.fn(),
     clean: vi.fn(),
     getSettings: vi.fn(),
     setSettings: vi.fn(),
@@ -48,6 +49,50 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.api.getResults.mockResolvedValue(fresh());
   h.api.scanStart.mockResolvedValue(undefined);
+  h.api.scanStatus.mockResolvedValue(idle);
+});
+
+const idle = { busy: "idle", scanId: null, cleanDone: 0, cleanTotal: 0 };
+const scanning = (scanId: string) => ({ busy: "scanning", scanId, cleanDone: 0, cleanTotal: 0 });
+
+test("reloading mid-scan attaches to the running scan instead of starting one", async () => {
+  // Stale results would start a scan; the backend is already scanning.
+  h.api.getResults.mockResolvedValue(fresh({ finishedAt: 1 }));
+  h.api.scanStatus.mockResolvedValue(scanning("run1"));
+  const hook = renderHook(() => useScan());
+  await waitFor(() => expect(hook.result.current.result?.scanId).toBe("run1"));
+  expect(hook.result.current.scanning).toBe(true);
+  expect(hook.result.current.error).toBeNull();
+  expect(h.api.scanStart).not.toHaveBeenCalled();
+
+  act(() => h.found!({ scanId: "run1", candidate: cand({ id: "a", preTicked: true }) }));
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(1));
+
+  h.api.getResults.mockResolvedValue(fresh({ scanId: "run1", candidates: [cand({ id: "a" }), cand({ id: "b" })] }));
+  act(() => h.done!({ scanId: "run1", skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(2));
+  expect(hook.result.current.scanning).toBe(false);
+  expect(h.api.scanStart).not.toHaveBeenCalled();
+});
+
+test("a scan that ends while the UI attaches is not waited on forever", async () => {
+  // Its scan-done went out before this page listened.
+  h.api.scanStatus.mockResolvedValueOnce(scanning("run1")).mockResolvedValue(idle);
+  const hook = renderHook(() => useScan());
+  h.api.getResults.mockResolvedValue(fresh({ scanId: "run1", candidates: [cand({ id: "a" })] }));
+  await waitFor(() => expect(hook.result.current.result?.candidates).toHaveLength(1));
+  expect(hook.result.current.scanning).toBe(false);
+  expect(h.api.scanStart).not.toHaveBeenCalled();
+});
+
+test("reloading mid-clean shows the results and starts no scan", async () => {
+  h.api.getResults.mockResolvedValue(fresh({ finishedAt: 1, candidates: [cand({ id: "a" })] }));
+  h.api.scanStatus.mockResolvedValue({ busy: "cleaning", scanId: null, cleanDone: 1, cleanTotal: 3 });
+  const hook = renderHook(() => useScan());
+  await waitFor(() => expect(hook.result.current.result?.candidates).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(h.api.scanStart).not.toHaveBeenCalled();
+  expect(hook.result.current.error).toBeNull();
 });
 
 async function startScan() {

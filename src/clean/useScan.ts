@@ -98,37 +98,64 @@ export function useScan() {
       events.onSized((e) => {
         if (e.scanId === scanId.current) sized.push(e);
       }),
-      events.onDone((e) => {
-        if (e.scanId !== scanId.current) return;
-        found.flush();
-        sized.flush();
-        setScanning(false);
-        // The stored result is the truth: rows refused while sizing lose
-        // their streamed tick here.
-        void api.getResults().then(
-          (r) => {
-            if (disposed || scanId.current !== e.scanId) return; // a newer scan started
-            scanId.current = r?.scanId ?? null;
-            show(r);
-            const choice = touched.current;
-            setSelection(
-              new Set(
-                (r?.candidates ?? [])
-                  .filter((c) => c.eligible && (choice.get(c.id) ?? c.preTicked))
-                  .map((c) => c.id),
-              ),
-            );
-          },
-          (err) => {
-            if (!disposed) setError(String(err));
-          },
-        );
-      }),
+      events.onDone((e) => finish(e.scanId)),
     ];
+    // The scan `id` ended: show its stored results.
+    function finish(id: string) {
+      if (id !== scanId.current) return;
+      found.flush();
+      sized.flush();
+      setScanning(false);
+      // The stored result is the truth: rows refused while sizing lose
+      // their streamed tick here.
+      void api.getResults().then(
+        (r) => {
+          if (disposed || scanId.current !== id) return; // a newer scan started
+          scanId.current = r?.scanId ?? null;
+          show(r);
+          const choice = touched.current;
+          setSelection(
+            new Set(
+              (r?.candidates ?? []).filter((c) => c.eligible && (choice.get(c.id) ?? c.preTicked)).map((c) => c.id),
+            ),
+          );
+        },
+        (err) => {
+          if (!disposed) setError(String(err));
+        },
+      );
+    }
     void (async () => {
+      // Listening first, so nothing the running scan sends from here is lost.
+      await Promise.all(offs);
+      const results = api.getResults();
+      results.catch(() => {}); // reported below, if still wanted
+      const status = await api.scanStatus().catch(() => null);
+      // A scan started meanwhile (Rescan clicked): this load is stale.
+      if (disposed || scanId.current !== null) return;
+      // Reloaded mid-scan: follow that scan; starting another would be refused.
+      if (status?.busy === "scanning" && status.scanId) {
+        const id = status.scanId;
+        scanId.current = id;
+        touched.current = new Map();
+        setScanning(true);
+        setSelection(new Set());
+        show({
+          scanId: id,
+          startedAt: Math.floor(Date.now() / 1000),
+          finishedAt: null,
+          candidates: [],
+          skippedDirs: 0,
+          cancelled: false,
+        });
+        // It may have ended before we listened: then its scan-done is gone.
+        const again = await api.scanStatus().catch(() => null);
+        if (!disposed && !(again?.busy === "scanning" && again.scanId === id)) finish(id);
+        return;
+      }
       let r: ScanResult | null;
       try {
-        r = await api.getResults();
+        r = await results;
       } catch (err) {
         if (!disposed) setError(String(err));
         return;
@@ -141,7 +168,8 @@ export function useScan() {
         setSelection(initialSelection(r.candidates));
       }
       const stale = !r || !r.finishedAt || Date.now() / 1000 - r.finishedAt > STALE_SECS;
-      if (stale) await start().catch((err) => !disposed && setError(String(err)));
+      // Mid-clean a scan would be refused; the clean's end reloads the results.
+      if (stale && status?.busy !== "cleaning") await start().catch((err) => !disposed && setError(String(err)));
     })();
     return () => {
       disposed = true;

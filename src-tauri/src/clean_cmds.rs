@@ -34,6 +34,10 @@ pub struct AppState {
     /// Set by "Stop after current items and close": close once the clean
     /// has ended.
     close_when_idle: AtomicBool,
+    /// The running scan's id (meaningful while `Scanning`).
+    scan_id: Mutex<Option<String>>,
+    /// `(done, total)` items of the running clean.
+    clean_progress: Mutex<(usize, usize)>,
     last: Mutex<Option<ScanResult>>,
 }
 
@@ -45,6 +49,8 @@ impl AppState {
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             clean_stop: Arc::new(AtomicBool::new(false)),
             close_when_idle: AtomicBool::new(false),
+            scan_id: Mutex::new(None),
+            clean_progress: Mutex::new((0, 0)),
             last: Mutex::new(None),
         }
     }
@@ -87,11 +93,61 @@ impl AppState {
         self.close_when_idle.load(Ordering::SeqCst)
     }
 
+    /// `claim(Scanning)`, recording `id` as the running scan under the same
+    /// lock, so `status` never pairs "scanning" with another scan's id.
+    fn claim_scan(&self, id: &str) -> Result<(), String> {
+        let mut b = self.busy.lock().unwrap();
+        if *b != Busy::Idle {
+            return Err("Sweep is busy; wait for the current scan or clean to finish".into());
+        }
+        *b = Busy::Scanning;
+        *self.scan_id.lock().unwrap() = Some(id.to_string());
+        Ok(())
+    }
+
+    /// A clean of `total` items has started.
+    fn clean_started(&self, total: usize) {
+        *self.clean_progress.lock().unwrap_or_else(|e| e.into_inner()) = (0, total);
+    }
+
+    /// One more item of the running clean has an outcome.
+    fn clean_item_done(&self) {
+        self.clean_progress.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
+    }
+
+    /// What is running now, for a UI that (re)loads mid-scan or mid-clean.
+    fn status(&self) -> Status {
+        let b = *self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let (clean_done, clean_total) = match b {
+            Busy::Cleaning => *self.clean_progress.lock().unwrap_or_else(|e| e.into_inner()),
+            _ => (0, 0),
+        };
+        let scan_id = match b {
+            Busy::Scanning => self.scan_id.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            _ => None,
+        };
+        let busy = match b {
+            Busy::Idle => "idle",
+            Busy::Scanning => "scanning",
+            Busy::Cleaning => "cleaning",
+        };
+        Status { busy, scan_id, clean_done, clean_total }
+    }
+
     /// The exclusions as stored right now; unreadable settings are an error.
     fn skip_now(&self) -> Result<SkipSet, String> {
         let s = self.settings()?;
         Ok(SkipSet::standard(&s.path_exclusions, &s.name_exclusions))
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    busy: &'static str,
+    scan_id: Option<String>,
+    clean_done: usize,
+    clean_total: usize,
 }
 
 /// Emits `scan-done` when dropped: the real outcome once the scan has
@@ -304,7 +360,7 @@ impl AppState {
 /// arrive before this call returns).
 #[tauri::command(async)]
 pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
-    state.claim(Busy::Scanning)?;
+    state.claim_scan(&scan_id)?;
     let st: Arc<AppState> = state.inner().clone();
     let idle = IdleOnDrop(st.clone());
     let cancel = Arc::new(AtomicBool::new(false));
@@ -366,6 +422,7 @@ pub async fn clean(
     let idle = IdleOnDrop(st.clone());
     let cands = st.select(&scan_id, ids)?;
     let settings = st.settings()?;
+    st.clean_started(cands.len());
     let stop = st.clean_stop.clone();
     let after = (st.clone(), app.clone());
     let out = tauri::async_runtime::spawn_blocking(move || {
@@ -382,6 +439,7 @@ pub async fn clean(
             if let Some(note) = history.record(r, dry) {
                 notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
+            st.clean_item_done();
             let _ = app.emit("clean-progress", r);
         });
 
@@ -416,7 +474,9 @@ pub async fn clean(
     })
     .await
     .map_err(|e| format!("clean task failed: {e}"));
-    // Idle is set by now (`_idle` dropped with the task, panic or not).
+    // Idle is set by now (`_idle` dropped with the task, panic or not). A
+    // reloaded UI showing this clean learns here that it ended.
+    let _ = after.1.emit("clean-done", ());
     if after.0.close_after_clean() {
         close_windows(&after.1);
     }
@@ -428,6 +488,13 @@ fn close_windows(app: &AppHandle) {
     for w in app.webview_windows().into_values() {
         let _ = w.close();
     }
+}
+
+/// What is running now: a UI reloaded mid-scan attaches to the running
+/// scan's events instead of starting one; mid-clean it shows the clean.
+#[tauri::command]
+pub fn scan_status(state: State<'_, Arc<AppState>>) -> Status {
+    state.status()
 }
 
 /// Stop the running clean after the items already started ("Stopped by
@@ -586,6 +653,26 @@ mod tests {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
         assert!(st.request_stop(true));
+    }
+
+    #[test]
+    fn status_names_the_running_scan_and_clean_progress() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        let s = st.status();
+        assert_eq!((s.busy, s.scan_id), ("idle", None));
+        st.claim_scan("abc").unwrap();
+        let s = st.status();
+        assert_eq!((s.busy, s.scan_id.as_deref()), ("scanning", Some("abc")));
+        assert!(st.claim_scan("other").is_err());
+        assert_eq!(st.status().scan_id.as_deref(), Some("abc"), "a refused scan keeps the running id");
+        *st.busy.lock().unwrap() = Busy::Idle;
+        assert_eq!(st.status().scan_id, None, "no scan running: no id");
+        st.claim(Busy::Cleaning).unwrap();
+        st.clean_started(3);
+        st.clean_item_done();
+        let s = st.status();
+        assert_eq!((s.busy, s.scan_id, s.clean_done, s.clean_total), ("cleaning", None, 1, 3));
     }
 
     #[test]

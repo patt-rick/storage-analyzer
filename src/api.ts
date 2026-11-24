@@ -71,9 +71,19 @@ export interface ScanDone {
   cancelled: boolean;
 }
 
+/** What the backend is doing now (a reloaded page re-attaches to it). */
+export interface Status {
+  busy: "idle" | "scanning" | "cleaning";
+  /** The running scan's id, while scanning. */
+  scanId: string | null;
+  cleanDone: number;
+  cleanTotal: number;
+}
+
 export const api = {
   scanStart: (scanId: string) => invoke<void>("scan_start", { scanId }),
   scanCancel: () => invoke<void>("scan_cancel"),
+  scanStatus: () => invoke<Status>("scan_status"),
   getResults: () => invoke<ScanResult | null>("get_results"),
   clean: (scanId: string, ids: string[], dryRun: boolean) =>
     invoke<CleanResponse>("clean", { scanId, ids, dryRun }),
@@ -95,6 +105,8 @@ export const events = {
   onSized: on<CandidateSized>("candidate-sized"),
   onDone: on<ScanDone>("scan-done"),
   onCleanProgress: on<CleanItemResult>("clean-progress"),
+  /** A clean ended (sent to every page, also one reloaded mid-clean). */
+  onCleanDone: on<null>("clean-done"),
   /** The window refused to close because a clean is running. */
   onCloseBlocked: on<null>("close-blocked"),
 };

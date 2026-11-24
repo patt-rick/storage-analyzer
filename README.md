@@ -18,6 +18,14 @@ and git tracks nothing inside it (and it contains no nested `.git`). Every check
 runs again just before deleting. Links inside a deleted folder are removed as
 links; their targets are never touched.
 
+Sweep never lets git run a command a repository's own config names (filters,
+hooks, fsmonitor, fetches), so it can't always tell whether a repository has
+changes. Repositories that use Git LFS (or other filters) usually show **Git
+state unknown** ("git unknown"); their folders are still offered when nothing
+inside is tracked, but never pre-ticked. So are repositories with submodules,
+and repositories whose config points git at a network path or another config
+file, which Sweep doesn't read at all (their folders aren't offered).
+
 Deletes are permanent (not sent to the Recycle Bin). Turn on **Dry run** in
 Settings to see what would be deleted without deleting anything.
 

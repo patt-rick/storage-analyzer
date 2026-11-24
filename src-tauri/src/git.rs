@@ -501,10 +501,15 @@ fn supports_config_env(v: Option<(u32, u32)>) -> bool {
 }
 
 /// The installed git's version, asked once per run; `None` if unknown.
+/// Asked from `safe_cwd`, never the process cwd (which could be anywhere).
 fn git_version() -> Option<(u32, u32)> {
     static V: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
-        let o = git(Path::new("."), &["version"]).ok().filter(|o| o.code == Some(0))?;
+        let cwd = safe_cwd().ok()?;
+        let ceiling = cwd.to_string_lossy();
+        let o = git_with(cwd, &["version"], &[("GIT_CEILING_DIRECTORIES", &ceiling)])
+            .ok()
+            .filter(|o| o.code == Some(0))?;
         parse_version(&String::from_utf8_lossy(&o.stdout))
     })
 }
@@ -823,6 +828,13 @@ mod tests {
         fs::write(r.join(".gitmodules"), "").unwrap();
         commit_all(&r);
         assert_eq!(repo_info(&r).badge, GitBadge::Unknown);
+    }
+
+    #[test]
+    fn git_version_is_known() {
+        // Asked from Sweep's own empty folder; every supported git answers.
+        assert!(git_version().is_some());
+        assert!(safe_cwd().unwrap().is_absolute());
     }
 
     #[test]

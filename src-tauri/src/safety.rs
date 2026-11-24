@@ -92,7 +92,8 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     }
 
     // 4b. Git: nothing tracked inside, judged by the innermost repo.
-    let top: Option<PathBuf> = match git::toplevel(parent) {
+    // The normalized parent: the folder judged above, not its raw spelling.
+    let top: Option<PathBuf> = match git::toplevel(norm_parent) {
         Ok(t) => t,
         Err(e) => return no(&format!("Git check failed: {e}"), GitBadge::Unknown),
     };
