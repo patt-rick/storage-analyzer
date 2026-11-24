@@ -277,11 +277,15 @@ export function CleanView() {
           {summary.notes.map((n) => (
             <span key={n}>{n}</span>
           ))}
-          {problems.map((r) => (
-            <span key={r.id} title={summary.items.find((c) => c.id === r.id)?.path ?? r.id}>
-              {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}
-            </span>
-          ))}
+          {problems.map((r) => {
+            const item = summary.items.find((c) => c.id === r.id);
+            const label = item ? (item.kind === "cache" ? item.folder : item.path) : r.id;
+            return (
+              <span key={r.id} title={item?.path ?? r.id}>
+                {label}: {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}
+              </span>
+            );
+          })}
         </div>
       )}
 

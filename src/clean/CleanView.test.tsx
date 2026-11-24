@@ -202,6 +202,19 @@ test("a real clean counts partly freed folders among the freed ones", async () =
   expect(s.textContent).toContain("Access denied");
 });
 
+test("problem lines name the item in visible text", async () => {
+  fakeScan(
+    [cand({ id: "a", path: "C:\p\node_modules", size: 1000 }), cacheCand({ id: "cache:npm", size: 2000 })],
+    ["a", "cache:npm"],
+  );
+  const s = await runClean(false, [
+    { id: "a", outcome: { status: "failed", reason: "Access denied" } },
+    { id: "cache:npm", outcome: { status: "skipped", reason: "npm is running" } },
+  ]);
+  expect(s.textContent).toContain("C:\p\node_modules: failed: Access denied");
+  expect(s.textContent).toContain("npm cache: skipped: npm is running");
+});
+
 test("a real clean that freed nothing does not claim to be a dry run or a success", async () => {
   const s = await runClean(false, [{ id: "a", outcome: { status: "skipped", reason: "In use" } }]);
   expect(s.textContent).toContain("Nothing was freed; 1 skipped.");

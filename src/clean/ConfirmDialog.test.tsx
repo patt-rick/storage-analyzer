@@ -133,3 +133,34 @@ test("no cache sentence when only project folders are selected", () => {
   render(<ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.queryByText(/cleaned with their own tool/)).toBeNull();
 });
+
+test("the cache sentence spells out the fallback", () => {
+  render(<ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/If the tool isn't installed, the folder is deleted instead \(never the pnpm store\)/)).toBeTruthy();
+  expect(screen.getByText(/Cargo and Gradle caches are deleted/)).toBeTruthy();
+});
+
+test("a pnpm store says it is only pruned", () => {
+  const pnpm = cacheCand({ id: "cache:pnpm" });
+  const { unmount } = render(<ConfirmDialog items={[pnpm]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/only pruned: it frees what no project uses/)).toBeTruthy();
+  unmount();
+  render(<ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.queryByText(/only pruned/)).toBeNull();
+});
+
+test("no pnpm sentence on a dry run", () => {
+  render(<ConfirmDialog items={[cacheCand({ id: "cache:pnpm" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.queryByText(/only pruned/)).toBeNull();
+});
+
+test("the dialog is described by its explanatory paragraphs", () => {
+  render(<ConfirmDialog items={[cacheCand({ id: "cache:pnpm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  const dialog = screen.getByRole("dialog");
+  const ids = (dialog.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+  expect(ids.length).toBe(3);
+  const text = ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+  expect(text).toContain("permanently deleted");
+  expect(text).toContain("own tool");
+  expect(text).toContain("only pruned");
+});
