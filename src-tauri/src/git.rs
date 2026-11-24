@@ -648,18 +648,21 @@ fn head_is_unborn(top: &Path) -> bool {
 #[derive(Default)]
 pub struct GitCache {
     repos: Mutex<HashMap<PathBuf, RepoInfo>>,
-    objects: Mutex<HashMap<String, Arc<ObjectsCheck>>>,
+    objects: Mutex<HashMap<PathBuf, Arc<ObjectsCheck>>>,
 }
 
 /// One git dir's loose-object check, filled by the first thread to ask.
 type ObjectsCheck = OnceLock<Result<(), String>>;
 
-/// Cache key for a git dir: its exact path, separators unified. No case
-/// folding: Rust's folding isn't NTFS's (`k` and the Kelvin sign U+212A
-/// fold together but are distinct folders), and a shared key would reuse
-/// another dir's "no links". A dir spelled two ways is just walked twice.
-fn objects_key(dir: &Path) -> String {
-    dir.to_string_lossy().replace('/', "\\")
+/// Cache key for a git dir: its exact path. `Path` equality and hashing
+/// already treat `/` and `\` alike on Windows, and compare the raw wide
+/// characters, so no lossy string is involved (two names with different
+/// unpaired surrogates stay distinct). No case folding: Rust's folding
+/// isn't NTFS's (`k` and the Kelvin sign U+212A fold together but are
+/// distinct folders), and a shared key would reuse another dir's "no
+/// links". A dir spelled two ways is just walked twice.
+fn objects_key(dir: &Path) -> PathBuf {
+    dir.to_path_buf()
 }
 
 impl GitCache {
@@ -1279,6 +1282,20 @@ mod tests {
         assert_ne!(objects_key(Path::new("C:\\x\\k")), objects_key(Path::new("C:\\x\\\u{212A}")));
         assert_ne!(objects_key(Path::new("C:\\x\\k")), objects_key(Path::new("C:\\x\\K")));
         assert_eq!(objects_key(Path::new("C:/x/k")), objects_key(Path::new("C:\\x\\k")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn objects_key_keeps_distinct_unpaired_surrogates_apart() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let dir = |unit: u16| {
+            let mut w: Vec<u16> = "C:\\x\\".encode_utf16().collect();
+            w.push(unit);
+            PathBuf::from(OsString::from_wide(&w))
+        };
+        assert_ne!(objects_key(&dir(0xD800)), objects_key(&dir(0xD801)));
+        assert_eq!(objects_key(&dir(0xD800)), objects_key(&dir(0xD800)));
     }
 
     #[test]
