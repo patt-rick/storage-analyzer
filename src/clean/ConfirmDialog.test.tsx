@@ -24,3 +24,29 @@ test("dry run wording and confirm callback", () => {
   fireEvent.click(screen.getByRole("button", { name: "Run dry run" }));
   expect(ok).toHaveBeenCalled();
 });
+
+test("focus starts on Cancel and Escape cancels", () => {
+  const cancel = vi.fn();
+  render(<ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={cancel} />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("dialog", { name: /^Reclaim/ }).getAttribute("aria-modal")).toBe("true");
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(cancel).toHaveBeenCalled();
+});
+
+test("nothing to confirm: the confirm button is disabled", () => {
+  render(<ConfirmDialog items={[]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect((screen.getByRole("button", { name: "Delete permanently" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("unmeasured items are called out in the heading", () => {
+  render(
+    <ConfirmDialog
+      items={[...items, cand({ id: "d", size: null })]}
+      dryRun={false}
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  expect(screen.getByRole("heading").textContent).toContain("(1 not yet measured)");
+});

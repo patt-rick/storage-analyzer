@@ -65,7 +65,7 @@ beforeEach(() => {
 
 async function confirm() {
   fireEvent.click(screen.getByRole("button", { name: /^Reclaim/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Confirm reclaim" });
+  const dialog = await screen.findByRole("dialog", { name: /^(Reclaim|Dry run)/ });
   return dialog;
 }
 

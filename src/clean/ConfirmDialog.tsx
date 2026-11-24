@@ -1,3 +1,4 @@
+import { useEffect, useId } from "react";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
 import { groupCandidates } from "./grouping";
@@ -10,14 +11,26 @@ interface Props {
 }
 
 export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
+  const headingId = useId();
   const total = items.reduce((s, c) => s + (c.size ?? 0), 0);
+  const unmeasured = items.filter((c) => c.size == null).length;
   const kinds = groupCandidates(items, "kind");
   const n = items.length;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
   return (
     <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-label="Confirm reclaim">
-        <h2>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={headingId}>
+        <h2 id={headingId}>
           {dryRun ? "Dry run" : "Reclaim"} {humanSize(total)}
+          {unmeasured > 0 && ` (${unmeasured} not yet measured)`}
         </h2>
         <p>
           {n} {n === 1 ? "folder" : "folders"}{" "}
@@ -31,8 +44,11 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
           ))}
         </ul>
         <div className="modal-actions">
-          <button onClick={onCancel}>Cancel</button>
-          <button className={dryRun ? "primary" : "danger"} onClick={onConfirm}>
+          {/* Focus starts on Cancel, never on the destructive button. */}
+          <button autoFocus onClick={onCancel}>
+            Cancel
+          </button>
+          <button className={dryRun ? "primary" : "danger"} disabled={n === 0} onClick={onConfirm}>
             {dryRun ? "Run dry run" : "Delete permanently"}
           </button>
         </div>

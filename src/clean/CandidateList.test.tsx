@@ -15,7 +15,7 @@ beforeAll(() => {
 
 test("5,000 candidates: totals are exact and only visible rows render", () => {
   const items = Array.from({ length: 5000 }, (_, i) =>
-    cand({ id: `c${i}`, project: `C:\p${i % 50}`, size: 1_000_000, preTicked: i % 2 === 0 }),
+    cand({ id: `c${i}`, project: `C:\\p${i % 50}`, size: 1_000_000, preTicked: i % 2 === 0 }),
   );
   const sel = new Set(items.filter((c) => c.preTicked).map((c) => c.id));
   const t = totals(items, sel);
@@ -56,4 +56,31 @@ test("ineligible rows have a disabled checkbox and show the reason", () => {
   const box = screen.getByRole("checkbox", { name: "node_modules" }) as HTMLInputElement;
   expect(box.disabled).toBe(true);
   expect(screen.getByText("Git tracks files in this folder")).toBeTruthy();
+});
+
+test("an eligible row shows both its tick reason and its note", () => {
+  const items = [
+    cand({
+      id: "C:\\p\\node_modules",
+      tickReason: "Touched 3 days ago",
+      note: "pnpm: deleting this may free little while the pnpm store remains",
+    }),
+  ];
+  render(
+    <CandidateList
+      rows={flatten(groupCandidates(items, "project"))}
+      groupBy="project"
+      selection={new Set()}
+      now={0}
+      onToggle={() => {}}
+      onToggleGroup={() => {}}
+      onContextMenu={() => {}}
+    />,
+  );
+  const box = screen.getByRole("checkbox", { name: "node_modules" });
+  const sub = document.getElementById(box.getAttribute("aria-describedby")!)!;
+  expect(sub.textContent).toBe(
+    "Touched 3 days ago · pnpm: deleting this may free little while the pnpm store remains",
+  );
+  expect(box.getAttribute("title")).toBe("C:\\p\\node_modules");
 });

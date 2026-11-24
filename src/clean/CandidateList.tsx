@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Candidate, GitBadge } from "../api";
 import type { GroupBy, Row } from "./grouping";
@@ -108,7 +108,10 @@ function ItemRow(props: {
 }) {
   const { c } = props;
   const title = props.groupBy === "project" ? c.folder : c.project;
-  const sub = c.reason ?? c.note ?? c.tickReason ?? (props.groupBy === "project" ? c.path : c.folder);
+  const subId = useId();
+  // Eligible rows show why they are (not) ticked and any note; ineligible rows lead with the reason.
+  const parts = c.eligible ? [c.tickReason, c.note] : [c.reason, c.note];
+  const sub = parts.filter(Boolean).join(" · ") || (props.groupBy === "project" ? c.path : c.folder);
   return (
     <div
       className={`item-row${c.eligible ? "" : " ineligible"}`}
@@ -120,13 +123,17 @@ function ItemRow(props: {
       <input
         type="checkbox"
         aria-label={title}
+        aria-describedby={subId}
+        title={c.path}
         checked={props.checked}
         disabled={!c.eligible}
         onChange={() => props.onToggle(c)}
       />
       <div className="item-main">
         <span>{title}</span>
-        <span className="sub">{sub}</span>
+        <span className="sub" id={subId}>
+          {sub}
+        </span>
       </div>
       <span className="age">{c.lastTouched == null ? "" : timeAgo(c.lastTouched, props.now)}</span>
       <span className={`badge ${c.badge}`}>{BADGE[c.badge]}</span>
