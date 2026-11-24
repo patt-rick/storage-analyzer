@@ -75,11 +75,14 @@ impl Job {
         None
     }
 
-    fn terminate(&self) {
+    /// End every process in the job. False if the OS refused.
+    fn terminate(&self) -> bool {
         #[cfg(windows)]
         unsafe {
-            let _ = windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+            windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1).is_ok()
         }
+        #[cfg(not(windows))]
+        false
     }
 }
 
@@ -92,16 +95,18 @@ impl Drop for Job {
     }
 }
 
-/// Kill the whole tree if we have a job, else just the direct child; then reap it.
+/// Kill the whole tree if we have a job, else (or if that fails) just the
+/// direct child; then reap it.
 fn kill_tree(job: &Option<Job>, child: &mut std::process::Child) {
-    match job {
-        Some(j) => j.terminate(),
-        None => {
-            let _ = child.kill();
-        }
+    let ended = job.as_ref().is_some_and(Job::terminate);
+    if !ended {
+        let _ = child.kill();
     }
     let _ = child.wait();
 }
+
+/// Minimum wait for output after the child exits.
+const READ_GRACE: Duration = Duration::from_millis(50);
 
 pub fn run<I, S>(
     program: &str,
@@ -159,11 +164,17 @@ where
             }
         }
     };
-    // A grandchild may still hold the pipes open: bound the reads by the deadline.
+    // A grandchild may still hold the pipes open: bound the reads by the
+    // deadline, with a short grace so a child exiting right at the deadline
+    // still has its output collected.
     let mut timed_out = false;
     let mut collect = |rx: Option<Receiver<Vec<u8>>>| match rx {
         None => Vec::new(),
-        Some(rx) => match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Some(rx) => match rx.recv_timeout(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(READ_GRACE),
+        ) {
             Ok(v) => v,
             Err(RecvTimeoutError::Timeout) => {
                 timed_out = true;
@@ -237,6 +248,22 @@ mod tests {
             &[],
             &[],
             Duration::from_millis(500),
+        );
+        assert!(matches!(r, Err(ProcError::TimedOut)));
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn exited_child_with_grandchild_holding_the_pipe_times_out_promptly() {
+        // cmd exits at once; the background ping inherits stdout and keeps it open.
+        let t = Instant::now();
+        let r = run(
+            "cmd",
+            ["/C", "start /b ping -n 30 127.0.0.1"],
+            None,
+            &[],
+            &[],
+            Duration::from_secs(1),
         );
         assert!(matches!(r, Err(ProcError::TimedOut)));
         assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
