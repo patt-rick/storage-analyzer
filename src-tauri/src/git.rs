@@ -121,14 +121,46 @@ fn rel_to_top(top: &Path, path: &Path) -> Result<String, String> {
 /// a pathspec relative to a subfolder cwd matches that cwd's prefix
 /// case-sensitively, so an ancestor renamed only in case (`Web` -> `web`)
 /// would hide tracked files.
+///
+/// `icase` folds ASCII letters only (`Über` vs `über` would match nothing),
+/// so a path with any non-ASCII character is checked against the whole
+/// listing instead, comparing components with a Unicode case fold. An ASCII
+/// path can only name the same NTFS folder as an index entry that is ASCII
+/// too (NTFS doesn't fold `ſ`, `ı` or `K` onto ASCII), so the pathspec is
+/// enough there.
 pub fn tracks_anything(top: &Path, path: &Path) -> Result<bool, String> {
     let rel = rel_to_top(top, path)?;
     let spec = format!(":(top,icase){rel}");
-    match git(top, &["ls-files", "-z", "--", &spec]) {
-        Ok(o) if o.code == Some(0) => Ok(!o.stdout.is_empty()),
+    let args: &[&str] = if rel.is_ascii() {
+        &["ls-files", "-z", "--", &spec]
+    } else {
+        &["ls-files", "-z"]
+    };
+    match git(top, args) {
+        Ok(o) if o.code == Some(0) && rel.is_ascii() => Ok(!o.stdout.is_empty()),
+        Ok(o) if o.code == Some(0) => Ok(listing_tracks(&o.stdout, &rel)),
         Ok(o) => Err(format!("git ls-files failed: {}", stderr(&o))),
         Err(e) => Err(format!("git failed: {e}")),
     }
+}
+
+/// Are two path components the same name, ignoring case? Permissive on
+/// purpose (a false "same" only blocks a delete): equal when either the
+/// lowercase or the uppercase forms agree, so `ẞ`/`ß`-style one-way mappings
+/// still count.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase()
+}
+
+/// Does a NUL-separated `ls-files -z` listing hold an entry at or under `rel`
+/// (`/`-separated), comparing whole components with `same_name`?
+fn listing_tracks(listing: &[u8], rel: &str) -> bool {
+    let want: Vec<&str> = rel.split('/').collect();
+    listing.split(|&b| b == 0).filter(|e| !e.is_empty()).any(|e| {
+        let e = String::from_utf8_lossy(e);
+        let mut got = e.split('/');
+        want.iter().all(|w| got.next().is_some_and(|g| same_name(g, w)))
+    })
 }
 
 /// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
@@ -297,6 +329,50 @@ mod tests {
         fs::rename(r.join("Web"), r.join("tmp-rename")).unwrap();
         fs::rename(r.join("tmp-rename"), r.join("web")).unwrap();
         assert_eq!(tracks_anything(&r, &r.join("web/dist")), Ok(true));
+    }
+
+    #[test]
+    fn case_only_rename_of_a_non_ascii_ancestor_cannot_hide_tracked_files() {
+        // git's `icase` pathspec folds ASCII only: `Über` vs `über` would
+        // print nothing and the tracked files would look untracked.
+        for (from, to) in [("Über", "über"), ("École", "école")] {
+            let (_t, root) = tmp();
+            let r = root.join("repo");
+            git_repo(&r);
+            write(&r.join(from).join("dist/x"), 10);
+            commit_all(&r);
+            fs::rename(r.join(from), r.join("tmp-rename")).unwrap();
+            fs::rename(r.join("tmp-rename"), r.join(to)).unwrap();
+            assert_eq!(tracks_anything(&r, &r.join(to).join("dist")), Ok(true), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn non_ascii_untracked_folder_is_not_tracked() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("Über/package.json"), 10);
+        write(&r.join("Übersicht/dist/x"), 10);
+        write(&r.join("Über-x/dist/y"), 10);
+        commit_all(&r);
+        write(&r.join("Über/dist/a.js"), 10);
+        assert_eq!(tracks_anything(&r, &r.join("Über/dist")), Ok(false));
+        assert_eq!(tracks_anything(&r, &r.join("über/dist")), Ok(false));
+        assert_eq!(tracks_anything(&r, &r.join("Übersicht/dist")), Ok(true));
+    }
+
+    #[test]
+    fn tracked_names_match_by_whole_component() {
+        let l = |s: &str| s.as_bytes().to_vec();
+        let list: Vec<u8> = [l("Über/dist/x"), l("Ünter/distx/y")].join(&0u8);
+        assert!(listing_tracks(&list, "über/dist"));
+        assert!(listing_tracks(&list, "ÜBER/DIST"));
+        assert!(listing_tracks(&list, "Über"));
+        assert!(!listing_tracks(&list, "Über/dis"));
+        assert!(!listing_tracks(&list, "ünter/dist"));
+        assert!(!listing_tracks(&list, "Über/dist/x/y"));
+        assert!(!listing_tracks(&[], "Über"));
     }
 
     #[test]

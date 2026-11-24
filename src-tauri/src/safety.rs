@@ -346,4 +346,18 @@ mod tests {
         let a = assess(&r.join("web/dist"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("tracks"));
     }
+
+    #[test]
+    fn case_only_rename_of_a_non_ascii_ancestor_is_not_eligible() {
+        let (_t, root) = tmp();
+        let r = root.join("r");
+        git_repo(&r);
+        write(&r.join("Über/package.json"), 2);
+        write(&r.join("Über/dist/app.js"), 2);
+        commit_all(&r);
+        fs::rename(r.join("Über"), r.join("tmp-rename")).unwrap();
+        fs::rename(r.join("tmp-rename"), r.join("über")).unwrap();
+        let a = assess(&r.join("über/dist"), &none(), &GitCache::default());
+        assert!(a.eligible.unwrap_err().contains("tracks"));
+    }
 }
