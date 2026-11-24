@@ -28,6 +28,16 @@ pub struct RepoInfo {
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const ENV: &[(&str, &str)] = &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")];
+/// Put before every subcommand. A repository's own `.git/config` can name a
+/// command for `core.fsmonitor`, which read-only commands (`ls-files`,
+/// `diff-index`...) would run; scanned folders include downloads, so no
+/// repo-configured command may ever run. Filter drivers, the other command
+/// these queries could reach, are switched off in `badge`.
+///
+/// The value is empty, not `false`: git before 2.36 reads `core.fsmonitor`
+/// as a command path (it would run a command named `false`) and treats an
+/// empty value as unset; 2.36+ reads it as a boolean, where empty is false.
+const SAFE_CONFIG: &[&str] = &["-c", "core.fsmonitor="];
 /// Is `name` a git variable (`GIT_` prefix, any case)?
 fn is_git_var(name: &OsStr) -> bool {
     name.to_string_lossy()
@@ -42,6 +52,11 @@ fn is_git_var(name: &OsStr) -> bool {
 /// variable nobody thought of can't change the answer. A git variable whose
 /// name isn't valid Unicode can't be removed by name: an error.
 fn git(cwd: &Path, args: &[&str]) -> Result<Output, ProcError> {
+    git_with(cwd, args, &[])
+}
+
+/// `git` with extra environment variables (set after `ENV`).
+fn git_with(cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Result<Output, ProcError> {
     #[cfg(test)]
     let _env = crate::testutil::env_read_guard();
     let mut remove: Vec<String> = Vec::new();
@@ -59,7 +74,11 @@ fn git(cwd: &Path, args: &[&str]) -> Result<Output, ProcError> {
         }
     }
     let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
-    proc::run("git", args, Some(cwd), ENV, &remove, TIMEOUT)
+    let mut all: Vec<&str> = SAFE_CONFIG.to_vec();
+    all.extend_from_slice(args);
+    let mut env: Vec<(&str, &str)> = ENV.to_vec();
+    env.extend_from_slice(extra);
+    proc::run("git", &all, Some(cwd), &env, &remove, TIMEOUT)
 }
 
 fn stderr(o: &Output) -> String {
@@ -193,18 +212,65 @@ fn listing_tracks(listing: &[u8], rel: &str) -> bool {
     })
 }
 
-/// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
-pub fn repo_info(top: &Path) -> RepoInfo {
-    let badge = match git(top, &["status", "--porcelain", "--untracked-files=normal"]) {
-        Ok(o) if o.code == Some(0) => {
-            if o.stdout.iter().all(u8::is_ascii_whitespace) {
-                GitBadge::Clean
-            } else {
-                GitBadge::Dirty
-            }
-        }
-        _ => GitBadge::Unknown,
+/// Config overrides (as `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` pairs) that
+/// empty every filter driver's `clean` and `process` command visible from
+/// `top`. `Err` when the configuration can't be listed.
+fn no_filter_overrides(top: &Path) -> Result<Vec<(String, String)>, String> {
+    let o = git(top, &["config", "-z", "--get-regexp", r"^filter\..+\.(clean|process)$"])
+        .map_err(|e| format!("git failed: {e}"))?;
+    let keys: Vec<String> = match o.code {
+        // Each entry is `key\nvalue\0`; the key holds no newline.
+        Some(0) => o
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                let k = e.split(|&b| b == b'\n').next().unwrap_or_default();
+                String::from_utf8(k.to_vec()).map_err(|_| "filter name is not valid UTF-8".to_string())
+            })
+            .collect::<Result<_, _>>()?,
+        Some(1) => Vec::new(), // none configured
+        _ => return Err(format!("git config failed: {}", stderr(&o))),
     };
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), keys.len().to_string())];
+    for (i, k) in keys.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), k));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), String::new()));
+    }
+    Ok(env)
+}
+
+/// Clean only when nothing differs from `HEAD` and nothing is untracked.
+///
+/// Not `git status`: it refreshes the index. `diff-index` without `--cached`
+/// doesn't either, so a file whose timestamp changed counts as dirty even if
+/// its bytes didn't: safe, since dirty only stops pre-ticking. It still
+/// re-hashes "racily clean" files (index no newer than the file), which runs
+/// the repo's filter drivers, commands from `.git/config`: every configured
+/// `clean`/`process` command is emptied for the call (a filter marked
+/// required then fails: `Unknown`). No `HEAD` (no commits yet) is `Unknown`.
+fn badge(top: &Path) -> GitBadge {
+    let Ok(overrides) = no_filter_overrides(top) else {
+        return GitBadge::Unknown;
+    };
+    let extra: Vec<(&str, &str)> =
+        overrides.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    match git_with(top, &["diff-index", "--quiet", "HEAD", "--"], &extra) {
+        Ok(o) if o.code == Some(0) => {}
+        Ok(o) if o.code == Some(1) => return GitBadge::Dirty,
+        _ => return GitBadge::Unknown,
+    }
+    match git(top, &["ls-files", "--others", "--exclude-standard", "--directory", "-z"]) {
+        Ok(o) if o.code == Some(0) && o.stdout.is_empty() => GitBadge::Clean,
+        Ok(o) if o.code == Some(0) => GitBadge::Dirty,
+        _ => GitBadge::Unknown,
+    }
+}
+
+/// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
+/// `log --format=%ct` reads commit objects only: no filters, no textconv.
+pub fn repo_info(top: &Path) -> RepoInfo {
+    let badge = badge(top);
     let last_commit = git(top, &["log", "-1", "--format=%ct"])
         .ok()
         .filter(|o| o.code == Some(0))
@@ -354,6 +420,82 @@ mod tests {
         assert_eq!(info.badge, GitBadge::Clean);
         assert!(info.last_commit.unwrap() > 1_600_000_000);
         write(&r.join("new.txt"), 1);
+        assert_eq!(repo_info(&r).badge, GitBadge::Dirty);
+    }
+
+    #[test]
+    fn repository_configured_commands_never_run() {
+        // A downloaded repo's .git/config can name commands: an fsmonitor
+        // hook and a clean filter. No scan query may run either.
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        fs::write(r.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        write(&r.join("a.txt"), 10);
+        write(&r.join("dist/app.js"), 10);
+        commit_all(&r);
+        let fsm = root.join("fsmonitor-ran");
+        let flt = root.join("filter-ran");
+        let sh = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        run_git(&r, &["config", "core.fsmonitor", &format!("echo x > '{}'; true", sh(&fsm))]);
+        run_git(&r, &["config", "filter.evil.clean", &format!("echo x > '{}'; cat", sh(&flt))]);
+        // Same bytes, new timestamp: a stat-dirty file git would re-hash.
+        std::thread::sleep(Duration::from_millis(1100));
+        write(&r.join("a.txt"), 10);
+        let _ = toplevel(&r);
+        let _ = toplevel(&r.join("dist"));
+        let _ = tracks_anything(&r, &r.join("dist"));
+        let _ = tracks_anything(&r, &r.join("Über"));
+        let info = repo_info(&r);
+        assert!(!fsm.exists(), "core.fsmonitor ran");
+        assert!(!flt.exists(), "a filter driver ran");
+        assert_ne!(info.badge, GitBadge::Clean, "a stat-changed file is not proven clean");
+    }
+
+    #[test]
+    fn racily_clean_files_never_run_a_filter() {
+        // An index older than its files makes every entry "racily clean":
+        // git re-hashes the content to be sure, through the clean filter.
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        fs::write(r.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        write(&r.join("a.txt"), 10);
+        commit_all(&r);
+        let flt = root.join("filter-ran");
+        let sh = flt.to_string_lossy().replace('\\', "/");
+        run_git(&r, &["config", "filter.evil.clean", &format!("echo x > '{sh}'; cat")]);
+        run_git(&r, &["config", "filter.evil.process", &format!("sh -c \"echo x > '{sh}'\"")]);
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(r.join(".git/index")).unwrap().set_modified(old).unwrap();
+        let info = repo_info(&r);
+        let _ = tracks_anything(&r, &r.join("a.txt"));
+        assert!(!flt.exists(), "a filter driver ran");
+        // The bytes really are unchanged (the filter was `cat`): any answer
+        // but a git failure is fine here.
+        assert_ne!(info.badge, GitBadge::NoGit);
+    }
+
+    #[test]
+    fn repo_without_commits_is_never_clean() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        assert_ne!(repo_info(&r).badge, GitBadge::Clean);
+        fs::write(r.join(".gitignore"), "x\n").unwrap();
+        run_git(&r, &["add", ".gitignore"]);
+        assert_ne!(repo_info(&r).badge, GitBadge::Clean);
+    }
+
+    #[test]
+    fn staged_change_is_dirty() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("a.txt"), 1);
+        commit_all(&r);
+        write(&r.join("b.txt"), 1);
+        run_git(&r, &["add", "b.txt"]);
         assert_eq!(repo_info(&r).badge, GitBadge::Dirty);
     }
 
