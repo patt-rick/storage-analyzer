@@ -55,7 +55,18 @@ const ENV: &[(&str, &str)] = &[
 /// `core.useBuiltinFSMonitor` (Git for Windows before 2.36) would start git's
 /// own watcher daemon, a long-lived process holding handles in the scanned
 /// folder; newer git ignores the key.
-const SAFE_CONFIG: &[&str] = &["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor=false"];
+///
+/// `safe.bareRepository=explicit` (git 2.38+, ignored before): git would
+/// otherwise take a bare repository it finds by climbing from the cwd and
+/// read its config; `preflight` refuses such a folder for older git.
+const SAFE_CONFIG: &[&str] = &[
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.useBuiltinFSMonitor=false",
+    "-c",
+    "safe.bareRepository=explicit",
+];
 /// Is `name` a git variable (`GIT_` prefix, any case)?
 fn is_git_var(name: &OsStr) -> bool {
     name.to_string_lossy()
@@ -224,15 +235,33 @@ fn check_git_dir(g: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Does `a` look like a git dir git would take as a bare repository: a
+/// `HEAD` file with `objects` and `refs` folders, or any `commondir` entry
+/// (a linked worktree's git dir)? Anything there that can't be read, other
+/// than "not found", counts as present.
+fn looks_like_git_dir(a: &Path) -> bool {
+    let is = |name: &str, dir: bool| match std::fs::symlink_metadata(a.join(name)) {
+        Ok(md) => md.is_dir() == dir,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let any = |name: &str| !matches!(std::fs::symlink_metadata(a.join(name)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    (is("HEAD", false) && is("objects", true) && is("refs", true)) || any("commondir")
+}
+
 /// Checks made before git runs at all for `dir`: no repository git could
 /// read from `dir` may make it open a file over the network (which sends the
 /// user's NTLM hash to the host named) or a file these checks didn't read.
 /// For every ancestor's `.git`: a link is refused; a `.git` file's `gitdir:`
 /// must be local; then `check_git_dir`. Every ancestor, not only the
-/// innermost: git climbs past a `.git` it doesn't recognise.
+/// innermost: git climbs past a `.git` it doesn't recognise. An ancestor
+/// that is itself a git dir (`looks_like_git_dir`) is refused too.
 pub fn preflight(dir: &Path) -> Result<(), String> {
     let d = try_norm(dir).map_err(|e| format!("folder can't be read: {e}"))?;
     for a in d.ancestors() {
+        if looks_like_git_dir(a) {
+            return Err(format!("Inside a bare repository or git folder: {}", a.display()));
+        }
         let m = a.join(".git");
         let md = match std::fs::symlink_metadata(&m) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1018,6 +1047,27 @@ mod tests {
         fs::rename(r.join(".git"), root.join("store")).unwrap();
         crate::testutil::junction(&r.join(".git"), &root.join("store"));
         refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn a_bare_repository_above_a_folder_is_never_read() {
+        // git finds a bare repo by climbing (reading its config, includes
+        // and all) though no `.git` is anywhere on the path; `rev-parse
+        // --show-toplevel` then fails, which must never read as "no repo".
+        let (_t, root) = tmp();
+        let bare = root.join("foo");
+        fs::create_dir_all(&bare).unwrap();
+        run_git(&bare, &["init", "-q", "--bare"]);
+        write(&bare.join("p/node_modules/a.js"), 1);
+        let e = refused(&bare.join("p"));
+        assert!(e.contains("bare"), "{e}");
+        refused(&bare);
+        // A linked worktree's git dir (a `commondir` file) is one too.
+        let (_t2, root) = tmp();
+        let g = root.join("g");
+        write(&g.join("commondir"), 1);
+        write(&g.join("p/x"), 1);
+        assert!(refused(&g.join("p")).contains("bare"));
     }
 
     #[test]
