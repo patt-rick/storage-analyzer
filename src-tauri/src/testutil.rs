@@ -17,7 +17,8 @@ pub fn junction(link: &Path, target: &Path) {
         .expect("run mklink");
     assert!(
         out.status.success(),
-        "mklink failed: {}",
+        "mklink failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -60,8 +61,9 @@ pub fn commit_all(dir: &Path) {
     git(dir, &["commit", "-q", "--no-verify", "-m", "c"]);
 }
 
-/// A temp dir plus its normalized (long-name, no `\\?\`) path. Use the path,
-/// never `TempDir::path()`, so 8.3 short temp paths can't skew comparisons.
+/// A temp dir plus its normalized (long-name, no `\\?\`) path (once Task 6 lands
+/// norm; until then the raw temp path). Use the path, never `TempDir::path()`,
+/// so 8.3 short temp paths can't skew comparisons.
 pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
     let t = tempfile::tempdir().unwrap();
     let p = t.path().to_path_buf(); // Task 6: switch to crate::sources::project::norm(t.path())

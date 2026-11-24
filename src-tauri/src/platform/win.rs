@@ -8,7 +8,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileIdBothDirectoryInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
@@ -34,7 +34,9 @@ pub fn is_reparse(path: &Path) -> io::Result<bool> {
 }
 
 /// NUL-terminated `\\?\` form of an absolute path (long-path safe).
+/// Callers must pass absolute, normalized paths (no `.`/`..` components).
 pub fn verbatim(path: &Path) -> Vec<u16> {
+    debug_assert!(path.is_absolute(), "verbatim needs an absolute path: {path:?}");
     let bs = b'\\' as u16;
     let raw: Vec<u16> = path
         .as_os_str()
@@ -98,6 +100,7 @@ pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
     // 64 KiB, 8-byte aligned: each FILE_ID_BOTH_DIR_INFO starts 8-aligned.
     let mut buf = vec![0u64; 8192];
     let mut out = Vec::new();
+    let mut first = true;
     loop {
         let r = unsafe {
             GetFileInformationByHandleEx(
@@ -108,20 +111,31 @@ pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
             )
         };
         if let Err(e) = r {
-            if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
+            // An empty volume root has no `.`/`..`, so the first call may report
+            // FILE_NOT_FOUND instead of NO_MORE_FILES.
+            if e.code() == ERROR_NO_MORE_FILES.to_hresult()
+                || (first && e.code() == ERROR_FILE_NOT_FOUND.to_hresult())
+            {
                 break;
             }
             return Err(e.into());
         }
+        first = false;
         let base = buf.as_ptr() as *const u8;
         let mut off = 0usize;
         loop {
             // SAFETY: the API wrote a chain of entries into `buf`; `off` follows
             // NextEntryOffset, which stays inside the buffer.
-            let e = unsafe { &*(base.add(off) as *const FILE_ID_BOTH_DIR_INFO) };
+            // `p` stays a raw pointer: FileName is a 1-element array, so the name
+            // is read through a pointer derived from `p`, not from a reference.
+            let p = unsafe { base.add(off) } as *const FILE_ID_BOTH_DIR_INFO;
+            let e = unsafe { &*p };
             let len = (e.FileNameLength / 2) as usize;
             let name16 = unsafe {
-                std::slice::from_raw_parts(std::ptr::addr_of!(e.FileName) as *const u16, len)
+                std::slice::from_raw_parts(
+                    std::ptr::addr_of!((*p).FileName) as *const u16,
+                    len,
+                )
             };
             let dot = b'.' as u16;
             if name16 != [dot] && name16 != [dot, dot] {
