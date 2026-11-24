@@ -229,6 +229,14 @@ Pause reminders (24 h / until resumed), Quit. Autostart via
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, on by default, toggleable.
 Single instance.
 
+**Idle footprint.** Closing the window **destroys** it (and its WebView2
+processes) rather than hiding it; only the Rust tray process stays resident
+(target: a few MB idle). Opening from the tray or a toast recreates the window,
+which loads `last-scan.json` and renders instantly. A launch at Windows startup
+creates no window at all. Scans and cleans run in the Rust process, so they keep
+going when the window is closed; reopening subscribes to their progress events
+and shows the current state.
+
 **IPC:** `scan_start(roots?)`, `scan_cancel`, `get_results`,
 `clean(scan_id, ids, mode)` (streams `clean-progress`; rejected if `scan_id` is
 not the current scan; ids are paths or Docker/AVD ids within that scan),
@@ -262,6 +270,12 @@ React 19. Two tabs.
   reminder threshold, delete mode, autostart, dry run.
 - **Explore**: the existing tree, treemap, largest files and by-type views,
   ported to React with the same behaviour.
+
+**Large lists.** The Clean table renders only the visible rows (windowed list,
+e.g. `@tanstack/react-virtual`), so thousands of candidates stay smooth. Group
+headers and totals are computed from data, not from rendered rows.
+`candidate-sized` events are batched (applied at most every 100 ms) so a fast
+scan doesn't re-render per event.
 
 ## Error handling
 
@@ -297,7 +311,12 @@ React 19. Two tabs.
 - Reminder logic: threshold, +5 GB, 7-day rules; uses pre-ticked total.
 
 **Frontend (Vitest):** default-tick rules, grouping and totals, confirm-dialog
-numbers, ineligible rows untickable.
+numbers, ineligible rows untickable, totals correct with 5,000 candidates while
+only visible rows are rendered.
+
+**Manual resource check:** with the window closed, Sweep's processes total a few
+MB (no `msedgewebview2.exe` children left); a scan started then window closed
+still finishes and toasts.
 
 **Manual before release:** scan `Desktop\repos` and compare candidate sizes with
 a manual measurement; run once with `dryRun` on the owner's machine; then one
