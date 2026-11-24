@@ -20,7 +20,6 @@ pub fn delete_tree(path: &Path) -> io::Result<()> {
 
 /// Delete `path`, just measured at `before` bytes, and say what was freed.
 /// The caller has run every safety check immediately before.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn delete_counted(path: &Path, before: u64) -> CleanOutcome {
     match delete_tree(path) {
         Ok(()) => CleanOutcome::Freed { bytes: before },

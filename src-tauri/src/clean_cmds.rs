@@ -2,7 +2,6 @@
 //! report through events; they are mutually exclusive.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +10,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::clean;
 use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
-use crate::sources::project::{norm, SkipSet};
+use crate::git::GitCache;
+use crate::sources::{self, Sources};
 use crate::store::{HistoryEntry, Settings, Store};
 
 use crate::sweep::{self, ScanInput, ScanSink};
@@ -148,10 +148,11 @@ impl AppState {
         Status { busy, scan_id, clean_done, clean_total }
     }
 
-    /// The exclusions as stored right now; unreadable settings are an error.
-    fn skip_now(&self) -> Result<SkipSet, String> {
+    /// The sources, built from the settings as stored right now; unreadable
+    /// settings are an error. `git` is shared by every item of one clean.
+    fn sources_now(&self, git: &Arc<GitCache>) -> Result<Sources, String> {
         let s = self.settings()?;
-        Ok(SkipSet::standard(&s.path_exclusions, &s.name_exclusions))
+        Ok(sources::standard(&s, git.clone()))
     }
 }
 
@@ -350,16 +351,17 @@ impl AppState {
         // A scan saved before roots were de-duplicated may list a folder twice.
         let mut ids = HashSet::new();
         r.candidates.retain(|c| ids.insert(c.id.clone()));
-        // Without the exclusions, excluded rows would show as eligible.
+        // Without the exclusions, excluded rows would show as eligible. Each
+        // source judges its own rows with the same rules its clean re-checks.
         let settings = self.settings()?;
-        // The same exclusions a clean re-checks (`safety::assess`).
-        let skip = SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions);
+        let srcs = sources::standard(&settings, Arc::default());
         for c in r.candidates.iter_mut() {
             if !c.eligible {
                 continue;
             }
-            let path = norm(&PathBuf::from(&c.path));
-            if skip.skips_path(&path) || skip.skips_any_name(&path) || skip.skips_name(&c.folder) {
+            // A kind no source owns can't be checked: refused.
+            let excluded = sources::source_for(&srcs, c.kind).is_none_or(|s| s.excluded_now(c));
+            if excluded {
                 c.eligible = false;
                 c.pre_ticked = false;
                 c.tick_reason = None;
@@ -390,10 +392,9 @@ pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: Stri
         let idle = idle;
         let input = ScanInput {
             scan_id: scan_id.clone(),
-            roots: settings.roots.iter().map(PathBuf::from).collect(),
-            skip: SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
-            age_days: settings.age_days,
             now: now_secs(),
+            age_days: settings.age_days,
+            sources: sources::standard(&settings, Arc::default()),
         };
         let sink = EventSink { app: app.clone(), scan_id: scan_id.clone() };
         let result = sweep::run_scan(&input, &cancel, &sink);
@@ -447,7 +448,7 @@ pub async fn clean(
         // Returned with the results, not sent as events: an event could
         // arrive after the reply and never be shown.
         let notes = Mutex::new(Vec::new());
-        let results = clean::run_clean_live(&cands, &|| st.skip_now(), &stop, dry, &|r| {
+        let results = clean::run_clean(&cands, &|git: &Arc<GitCache>| st.sources_now(git), &stop, dry, &|r| {
             if let Some(note) = history.record(r, dry) {
                 notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
@@ -522,7 +523,10 @@ pub fn clean_cancel(app: AppHandle, state: State<'_, Arc<AppState>>, close: bool
 mod tests {
     use super::*;
     use crate::model::CleanOutcome;
+    use crate::sources::project::SkipSet;
+    use crate::sources::projects_only;
     use crate::testutil::{tmp, write};
+    use std::path::PathBuf;
 
     fn state_with(r: ScanResult) -> (tempfile::TempDir, AppState) {
         let t = tempfile::tempdir().unwrap();
@@ -534,10 +538,9 @@ mod tests {
     fn scan(roots: Vec<PathBuf>) -> ScanResult {
         let input = ScanInput {
             scan_id: "s1".into(),
-            roots,
-            skip: SkipSet::new(Vec::<PathBuf>::new(), &[], None),
-            age_days: 30,
             now: now_secs(),
+            age_days: 30,
+            sources: projects_only(roots, SkipSet::new(Vec::<PathBuf>::new(), &[], None)),
         };
         struct NoSink;
         impl ScanSink for NoSink {
@@ -558,8 +561,10 @@ mod tests {
         let (_s, st) = state_with(r);
         let cands = st.select("s1", vec![id.clone()]).unwrap();
         assert_eq!(cands.len(), 1);
-        let skip = SkipSet::new(Vec::<PathBuf>::new(), &[], None);
-        let out = clean::run_clean(&cands, &skip, true, &|_| {});
+        let srcs = |_: &Arc<GitCache>| -> Result<Sources, String> {
+            Ok(projects_only(vec![], SkipSet::new(Vec::<PathBuf>::new(), &[], None)))
+        };
+        let out = clean::run_clean(&cands, &srcs, &AtomicBool::new(false), true, &|_| {});
         assert!(matches!(out[0].outcome, CleanOutcome::DryRun { .. }), "{:?}", out[0].outcome);
     }
 
@@ -620,17 +625,25 @@ mod tests {
     #[test]
     fn item_exclusions_are_read_from_the_store_each_time() {
         let (_t, root) = tmp();
-        let (s, st) = state_with(scan(vec![root.clone()]));
-        let p = norm(&root);
-        assert!(!st.skip_now().unwrap().skips_path(&p));
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/x.bin"), 10);
+        let r = scan(vec![root.clone()]);
+        let c = r.candidates[0].clone();
+        let (s, st) = state_with(r);
+        let git = Arc::new(GitCache::default());
+        let excluded = |st: &AppState| {
+            let srcs = st.sources_now(&git).unwrap();
+            sources::source_for(&srcs, c.kind).unwrap().excluded_now(&c)
+        };
+        assert!(!excluded(&st));
         let settings =
             Settings { path_exclusions: vec![root.to_string_lossy().into_owned()], ..Settings::default() };
         st.store.save_settings(&settings).unwrap();
-        assert!(st.skip_now().unwrap().skips_path(&p));
+        assert!(excluded(&st));
         // Unreadable settings: an error, never "no exclusions".
         std::fs::remove_file(s.path().join("settings.json")).unwrap();
         std::fs::create_dir(s.path().join("settings.json")).unwrap();
-        assert!(st.skip_now().is_err());
+        assert!(st.sources_now(&git).is_err());
     }
 
     #[test]

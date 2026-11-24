@@ -96,7 +96,6 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
 
 /// What deleting `path` on its own would free: its own hard-link set, no
 /// cancel. `None` if it can't be measured.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn measure_alone(path: &Path) -> Option<Measured> {
     size_of(path, &Seen::default(), &AtomicBool::new(false)).ok()
 }

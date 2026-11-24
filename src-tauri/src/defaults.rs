@@ -9,7 +9,7 @@ use crate::model::Candidate;
 
 const DAY: i64 = 86_400;
 /// `tick_decision`'s reason for an unknown git state (made specific, when
-/// it can be, by `sweep::build_candidate`).
+/// it can be, by `sources::project::build_candidate`).
 pub const GIT_UNKNOWN: &str = "Git state unknown";
 /// Without git we only pre-tick folders that are always regenerated.
 const NO_GIT_PRETICK: &[&str] = &["node_modules", "target", ".next", "__pycache__", ".gradle"];
@@ -55,6 +55,13 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
         }
         Some(_) => Ok(()),
     }
+}
+
+/// Sets `pre_ticked` and, for eligible items, `tick_reason` from `tick_decision`.
+pub fn apply_tick(c: &mut Candidate, now: i64, age_days: u32) {
+    let d = tick_decision(c, now, age_days);
+    c.pre_ticked = d.is_ok();
+    c.tick_reason = if c.eligible { d.err() } else { None };
 }
 
 #[cfg(test)]

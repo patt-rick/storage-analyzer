@@ -1,16 +1,26 @@
 //! Project-folder walker: finds rule folders with a marker beside them and
 //! never descends into them, into links, or into protected/tool areas.
+//! `ProjectSource` puts it behind the `Source` trait.
 
+use std::collections::HashSet;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
 
+use crate::defaults;
+use crate::delete;
 use crate::exclude::Excluder;
+use crate::git::GitCache;
+use crate::model::{Candidate, CandidateKind, CleanOutcome};
 use crate::platform::{self, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
 use crate::rules;
+use crate::safety;
+use crate::size::{self, Measured};
+use super::{ScanCtx, Source};
 
 /// Canonical long-name form without the `\\?\` prefix: resolves 8.3 short
 /// names, `subst`/mapped drives, case and `/`. Fails if the path can't be
@@ -261,6 +271,135 @@ fn walk(
     subdirs
         .par_iter()
         .for_each(|d| walk(d, skip, cancel, stats, on_found));
+}
+
+pub const PNPM_NOTE: &str =
+    "Shared with the pnpm store: deleting it may free little while the store remains";
+
+/// Project build folders under the user's roots.
+pub struct ProjectSource {
+    roots: Vec<PathBuf>,
+    skip: SkipSet,
+    /// Repo facts, cached for one scan or shared by every item of one clean.
+    git: Arc<GitCache>,
+}
+
+impl ProjectSource {
+    pub fn new(roots: Vec<PathBuf>, skip: SkipSet, git: Arc<GitCache>) -> Self {
+        ProjectSource { roots, skip, git }
+    }
+}
+
+/// What a fresh measurement rules out: a repository somewhere inside, or a
+/// subfolder that can't be listed (a repository could hide in one).
+fn refusal(m: &Measured) -> Option<&'static str> {
+    if m.has_git {
+        Some("Contains a git repository")
+    } else if m.unreadable > 0 {
+        Some("Part of it can't be read")
+    } else {
+        None
+    }
+}
+
+pub fn build_candidate(path: &Path, skip: &SkipSet, git: &GitCache, now: i64, age_days: u32) -> Candidate {
+    let a = safety::assess(path, skip, git);
+    let unknown_reason = a.unknown_reason.clone();
+    let project = path.parent().unwrap_or(path);
+    let id = path.to_string_lossy().into_owned();
+    let mut c = Candidate {
+        id: id.clone(),
+        kind: CandidateKind::ProjectFolder,
+        path: id,
+        folder: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        project: project.to_string_lossy().into_owned(),
+        size: None,
+        badge: a.badge,
+        last_touched: defaults::last_touched(project, a.last_commit),
+        eligible: a.eligible.is_ok(),
+        reason: a.eligible.err(),
+        note: None,
+        pre_ticked: false,
+        tick_reason: None,
+        canonical: fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    defaults::apply_tick(&mut c, now, age_days);
+    // "Git state unknown" made specific when it can be (a repository with
+    // no commits on the current branch).
+    if c.tick_reason.as_deref() == Some(defaults::GIT_UNKNOWN) {
+        if let Some(why) = unknown_reason {
+            c.tick_reason = Some(why);
+        }
+    }
+    c
+}
+
+impl Source for ProjectSource {
+    fn kind(&self) -> CandidateKind {
+        CandidateKind::ProjectFolder
+    }
+
+    fn detect(&self, ctx: &ScanCtx, found: &(dyn Fn(Candidate) + Sync)) {
+        // Overlapping roots reach the same folder twice: assess it once.
+        let ids = Mutex::new(HashSet::new());
+        find_candidates(&self.roots, &self.skip, ctx.cancel, ctx.stats, &|f: Found| {
+            if !ids.lock().unwrap().insert(f.path.to_string_lossy().into_owned()) {
+                return;
+            }
+            found(build_candidate(&f.path, &self.skip, &self.git, ctx.now, ctx.age_days));
+        });
+    }
+
+    fn after_measure(&self, c: &mut Candidate, m: &Measured, _now: i64, _age_days: u32) -> Option<&'static str> {
+        if m.pnpm {
+            c.note = Some(PNPM_NOTE.to_string());
+        }
+        // The tick doesn't depend on the size: left as detected (re-ticking
+        // here would lose the unborn-HEAD reason set by `build_candidate`).
+        refusal(m)
+    }
+
+    fn excluded_now(&self, c: &Candidate) -> bool {
+        let path = norm(Path::new(&c.path));
+        self.skip.skips_path(&path) || self.skip.skips_any_name(&path) || self.skip.skips_name(&c.folder)
+    }
+
+    fn clean(&self, c: &Candidate, dry_run: bool) -> CleanOutcome {
+        let path = Path::new(&c.path);
+        let skipped = |r: &str| CleanOutcome::Skipped { reason: r.to_string() };
+        if let Err(reason) = safety::still_same_folder(path, &c.canonical) {
+            return skipped(reason);
+        }
+        if let Err(reason) = safety::assess(path, &self.skip, &self.git).eligible {
+            return CleanOutcome::Skipped { reason };
+        }
+        // Fresh measurement; it also re-checks for a repository at any depth,
+        // and for subfolders it can't list.
+        let Some(m) = size::measure_alone(path) else {
+            return skipped("Can't be read right now");
+        };
+        if let Some(reason) = refusal(&m) {
+            return skipped(reason);
+        }
+        // The checks above (git, a full measure) can take tens of seconds:
+        // re-check the folder and its ancestors for links right before
+        // deleting. A gap remains between this check and `delete_tree`; there
+        // `remove_dir_all` removes a link swapped in at the top as a link,
+        // never following it, but an ancestor swapped in that window is
+        // resolved by name.
+        if let Err(reason) = safety::still_same_folder(path, &c.canonical) {
+            return skipped(reason);
+        }
+        if dry_run {
+            return CleanOutcome::DryRun { bytes: m.bytes };
+        }
+        delete::delete_counted(path, m.bytes)
+    }
 }
 
 #[cfg(test)]

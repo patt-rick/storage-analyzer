@@ -136,7 +136,6 @@ pub fn no_links_on_path(path: &Path) -> Result<(), &'static str> {
 /// The folder at `path` is still the one scanned: present, not itself a link,
 /// the same canonical path as at scan time (`canonical`), and no link on any
 /// ancestor. Never follows links.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn still_same_folder(path: &Path, canonical: &str) -> Result<(), &'static str> {
     match platform::is_reparse(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("No longer exists"),

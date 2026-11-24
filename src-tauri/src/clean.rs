@@ -1,170 +1,97 @@
-//! Clean pipeline: re-check every item, then delete up to 4 at once.
+//! Clean pipeline: every item is re-checked and cleaned by its own source.
+//! Project folders go up to 4 at once; other kinds (tool commands) one at a
+//! time, after them.
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::delete;
 use crate::git::GitCache;
 use crate::model::{Candidate, CleanItemResult, CleanOutcome};
-use crate::platform;
-use crate::safety;
-use crate::size::{self, Measured, Seen};
-use crate::sources::project::SkipSet;
+use crate::sources::{self, SourcesNow};
 
 /// Why an item not started before the user stopped the clean was skipped.
 pub const STOPPED: &str = "Stopped by you";
 
-/// `run_clean_live` with fixed exclusions.
-#[cfg(test)]
+/// Cleans `cands` and reports each result as it finishes.
+///
+/// Every item gets sources built from the settings as they are right before
+/// it starts (`sources_now`, given the clean's one git cache), so an
+/// exclusion added mid-clean ("Never sweep this") still protects the items
+/// not yet started; an `Err` skips the item.
+///
+/// Once `stop` is set, no further item starts, in either phase: items
+/// already running finish (a cache tool runs to its end or its timeout),
+/// every other one is skipped ("Stopped by you").
+///
+/// Results come back parallel kinds first, then the rest in the caller's
+/// order. Each item's bytes are measured on their own, so a file hard-linked
+/// into two cleaned items counts in both: summed totals may overstate.
 pub fn run_clean(
     cands: &[Candidate],
-    skip: &SkipSet,
-    dry_run: bool,
-    on_item: &(dyn Fn(&CleanItemResult) + Sync),
-) -> Vec<CleanItemResult> {
-    run_each(cands, &AtomicBool::new(false), on_item, &|c, git| clean_one(c, skip, git, dry_run))
-}
-
-/// Re-checks and deletes each candidate, up to 4 at once. Each item's bytes
-/// are measured on their own (a fresh `Seen` per item), so a file hard-linked
-/// into two ticked items counts in both: summed totals may overstate.
-///
-/// The exclusions are fetched again right before each item (`skip_now`), so
-/// one added while the clean runs ("Never sweep this") still protects the
-/// items not yet started. An `Err` skips the item.
-///
-/// Once `stop` is set, no further item starts: items already running finish,
-/// every other one is skipped ("Stopped by you").
-pub fn run_clean_live(
-    cands: &[Candidate],
-    skip_now: &(dyn Fn() -> Result<SkipSet, String> + Sync),
+    sources_now: &SourcesNow,
     stop: &AtomicBool,
     dry_run: bool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
 ) -> Vec<CleanItemResult> {
-    run_each(cands, stop, on_item, &|c, git| match skip_now() {
-        Ok(skip) => clean_one(c, &skip, git, dry_run),
-        Err(reason) => CleanOutcome::Skipped { reason },
-    })
-}
-
-fn run_each(
-    cands: &[Candidate],
-    stop: &AtomicBool,
-    on_item: &(dyn Fn(&CleanItemResult) + Sync),
-    one: &(dyn Fn(&Candidate, &GitCache) -> CleanOutcome + Sync),
-) -> Vec<CleanItemResult> {
-    let git = GitCache::default();
-    let work = || {
-        cands
-            .par_iter()
-            .map(|c| {
-                let outcome = if stop.load(Ordering::SeqCst) {
-                    CleanOutcome::Skipped { reason: STOPPED.to_string() }
-                } else {
-                    one(c, &git)
-                };
-                let r = CleanItemResult { id: c.id.clone(), outcome };
-                on_item(&r);
-                r
-            })
-            .collect()
+    let git = Arc::new(GitCache::default());
+    let one = |c: &Candidate| {
+        let outcome = if stop.load(Ordering::SeqCst) {
+            CleanOutcome::Skipped { reason: STOPPED.to_string() }
+        } else {
+            clean_one(c, sources_now, &git, dry_run)
+        };
+        let r = CleanItemResult { id: c.id.clone(), outcome };
+        on_item(&r);
+        r
     };
-    match rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+    let (par, seq): (Vec<&Candidate>, Vec<&Candidate>) =
+        cands.iter().partition(|c| sources::cleans_in_parallel(c.kind));
+    let work = || par.par_iter().map(|&c| one(c)).collect::<Vec<_>>();
+    let mut out = match rayon::ThreadPoolBuilder::new().num_threads(4).build() {
         Ok(pool) => pool.install(work),
         // No dedicated pool (out of threads/handles): run on the global one.
         Err(_) => work(),
+    };
+    // After the parallel kinds: deleting a pnpm project's node_modules
+    // before the store is pruned lets the prune free more.
+    for c in seq {
+        out.push(one(c));
     }
+    out
 }
 
-fn measure(path: &Path) -> Option<Measured> {
-    size::size_of(path, &Seen::default(), &AtomicBool::new(false)).ok()
-}
-
-/// The folder at `path` is still the one scanned: present, not itself a link,
-/// same canonical path, and no link on any ancestor.
-fn still_same_folder(path: &Path, c: &Candidate) -> Result<(), &'static str> {
-    match platform::is_reparse(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("No longer exists"),
-        Err(_) => return Err("Path can't be read"),
-        Ok(true) => return Err("Moved or replaced since the scan"),
-        Ok(false) => {}
-    }
-    let canon = fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if canon.is_empty() || canon != c.canonical {
-        return Err("Moved or replaced since the scan");
-    }
-    safety::no_links_on_path(path)
-}
-
-fn clean_one(c: &Candidate, skip: &SkipSet, git: &GitCache, dry_run: bool) -> CleanOutcome {
-    let path = Path::new(&c.path);
-    let skipped = |r: &str| CleanOutcome::Skipped { reason: r.to_string() };
+fn clean_one(c: &Candidate, sources_now: &SourcesNow, git: &Arc<GitCache>, dry_run: bool) -> CleanOutcome {
     // Never act on a row the scan refused, whatever the caller sent.
     if !c.eligible {
-        return skipped(c.reason.as_deref().unwrap_or("Not eligible"));
+        return CleanOutcome::Skipped {
+            reason: c.reason.clone().unwrap_or_else(|| "Not eligible".into()),
+        };
     }
-    if let Err(reason) = still_same_folder(path, c) {
-        return skipped(reason);
-    }
-    if let Err(reason) = safety::assess(path, skip, git).eligible {
-        return CleanOutcome::Skipped { reason };
-    }
-    // Fresh measurement; it also re-checks for a repository at any depth, and
-    // for subfolders it can't list (a repository could hide in one).
-    let Some(m) = measure(path) else {
-        return skipped("Can't be read right now");
+    // Settings as they are now: never defaults standing in for unread exclusions.
+    let sources = match sources_now(git) {
+        Ok(s) => s,
+        Err(reason) => return CleanOutcome::Skipped { reason },
     };
-    if m.has_git {
-        return skipped("Contains a git repository");
-    }
-    if m.unreadable > 0 {
-        return skipped("Part of it can't be read");
-    }
-    // The checks above (git, a full measure) can take tens of seconds: re-check
-    // the folder and its ancestors for links right before deleting. A gap
-    // remains between this check and `delete_tree`; there `remove_dir_all`
-    // removes a link swapped in at the top as a link, never following it, but
-    // an ancestor swapped in that window is resolved by name.
-    if let Err(reason) = still_same_folder(path, c) {
-        return skipped(reason);
-    }
-    let before = m.bytes;
-    if dry_run {
-        return CleanOutcome::DryRun { bytes: before };
-    }
-    match delete::delete_tree(path) {
-        Ok(()) => CleanOutcome::Freed { bytes: before },
-        // Reported an error but the folder is gone (e.g. a late error on the
-        // top folder after its contents went): everything was freed.
-        Err(_) if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
-            CleanOutcome::Freed { bytes: before }
-        }
-        Err(e) => {
-            let remaining = measure(path).map_or(before, |m| m.bytes);
-            if remaining < before {
-                CleanOutcome::Partial { freed: before - remaining, reason: e.to_string() }
-            } else {
-                CleanOutcome::Failed { reason: e.to_string() }
-            }
-        }
+    match sources::source_for(&sources, c.kind) {
+        Some(s) => s.clean(c, dry_run),
+        None => CleanOutcome::Skipped { reason: "Sweep can't clean this kind of item".into() },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::now_secs;
+    use crate::model::{now_secs, CandidateKind};
+    use crate::sources::fake::FakeSource;
+    use crate::sources::project::SkipSet;
+    use crate::sources::{projects_only, Sources};
     use crate::sweep::{run_scan, ScanInput, ScanSink};
     use crate::testutil::{junction, tmp, write, Deny};
-    use std::path::PathBuf;
-    use std::sync::atomic::AtomicBool;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     struct Quiet;
     impl ScanSink for Quiet {
@@ -176,13 +103,24 @@ mod tests {
         SkipSet::new(Vec::<PathBuf>::new(), &[], None)
     }
 
+    /// The project source as a clean uses it (roots don't matter for cleaning).
+    fn projects() -> Sources {
+        projects_only(vec![], none())
+    }
+
+    /// A clean with no exclusions that is never stopped (what step 1's
+    /// test-only `run_clean` was).
+    fn run(c: &[Candidate], dry_run: bool, on_item: &(dyn Fn(&CleanItemResult) + Sync)) -> Vec<CleanItemResult> {
+        let srcs = |_: &Arc<GitCache>| -> Result<Sources, String> { Ok(projects()) };
+        run_clean(c, &srcs, &AtomicBool::new(false), dry_run, on_item)
+    }
+
     fn scan(root: &Path) -> Vec<Candidate> {
         let input = ScanInput {
             scan_id: "s".into(),
-            roots: vec![root.to_path_buf()],
-            skip: none(),
-            age_days: 30,
             now: now_secs(),
+            age_days: 30,
+            sources: projects_only(vec![root.to_path_buf()], none()),
         };
         run_scan(&input, &AtomicBool::new(false), &Quiet).candidates
     }
@@ -199,7 +137,7 @@ mod tests {
         let (_t, root) = tmp();
         let p = project(&root);
         let c = scan(&root);
-        let r = run_clean(&c, &none(), false, &|_| {});
+        let r = run(&c, false, &|_| {});
         assert!(matches!(r[0].outcome, CleanOutcome::Freed { bytes } if bytes >= 50_000));
         assert!(!p.join("node_modules").exists());
     }
@@ -218,12 +156,12 @@ mod tests {
         let c = scan(&root);
         assert_eq!(c.len(), 2);
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let now = || {
+        let now = |_: &Arc<GitCache>| -> Result<Sources, String> {
             let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let excluded = if n == 0 { vec![] } else { vec![root.clone()] };
-            Ok(SkipSet::new(excluded, &[], None))
+            Ok(projects_only(vec![], SkipSet::new(excluded, &[], None)))
         };
-        let r = run_clean_live(&c, &now, &AtomicBool::new(false), true, &|_| {});
+        let r = run_clean(&c, &now, &AtomicBool::new(false), true, &|_| {});
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let ran = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::DryRun { .. })).count();
         let skipped = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::Skipped { .. })).count();
@@ -235,7 +173,8 @@ mod tests {
         let (_t, root) = tmp();
         let p = project(&root);
         let c = scan(&root);
-        let r = run_clean_live(&c, &|| Err("Couldn't read settings, try again".into()), &AtomicBool::new(false), false, &|_| {});
+        let unreadable = |_: &Arc<GitCache>| -> Result<Sources, String> { Err("Couldn't read settings, try again".into()) };
+        let r = run_clean(&c, &unreadable, &AtomicBool::new(false), false, &|_| {});
         assert!(
             matches!(&r[0].outcome, CleanOutcome::Skipped { reason } if reason.contains("settings")),
             "{:?}",
@@ -249,7 +188,7 @@ mod tests {
         let (_t, root) = tmp();
         let p = project(&root);
         let c = scan(&root);
-        let r = run_clean(&c, &none(), true, &|_| {});
+        let r = run(&c, true, &|_| {});
         assert!(matches!(r[0].outcome, CleanOutcome::DryRun { .. }));
         assert!(p.join("node_modules/a.bin").exists());
     }
@@ -260,7 +199,7 @@ mod tests {
         let p = project(&root);
         let c = scan(&root);
         fs::remove_file(p.join("package.json")).unwrap();
-        let r = run_clean(&c, &none(), false, &|_| {});
+        let r = run(&c, false, &|_| {});
         assert!(matches!(r[0].outcome, CleanOutcome::Skipped { .. }));
         assert!(p.join("node_modules").exists());
     }
@@ -274,7 +213,7 @@ mod tests {
         write(&precious.join("keep.txt"), 10);
         fs::remove_dir_all(p.join("node_modules")).unwrap();
         junction(&p.join("node_modules"), &precious);
-        let r = run_clean(&c, &none(), false, &|_| {});
+        let r = run(&c, false, &|_| {});
         assert!(matches!(r[0].outcome, CleanOutcome::Skipped { .. }));
         assert!(precious.join("keep.txt").exists());
     }
@@ -285,7 +224,7 @@ mod tests {
         let p = project(&root);
         let c = scan(&root);
         write(&p.join("node_modules/sub/.git/HEAD"), 2);
-        let r = run_clean(&c, &none(), false, &|_| {});
+        let r = run(&c, false, &|_| {});
         assert!(matches!(&r[0].outcome, CleanOutcome::Skipped { reason } if reason.contains("git")));
         assert!(p.join("node_modules/a.bin").exists());
     }
@@ -301,7 +240,7 @@ mod tests {
         fs::create_dir_all(p.join("node_modules/sub/.git")).unwrap();
         let _deny = Deny::new(&p.join("node_modules/sub"), "RD");
         for dry_run in [false, true] {
-            let r = run_clean(&c, &none(), dry_run, &|_| {});
+            let r = run(&c, dry_run, &|_| {});
             assert!(
                 matches!(&r[0].outcome, CleanOutcome::Skipped { reason } if reason == "Part of it can't be read"),
                 "dry_run={dry_run}: {:?}",
@@ -320,7 +259,7 @@ mod tests {
         c[0].eligible = false;
         c[0].reason = Some("Contains a git repository".into());
         for dry_run in [true, false] {
-            let r = run_clean(&c, &none(), dry_run, &|_| {});
+            let r = run(&c, dry_run, &|_| {});
             assert_eq!(
                 r[0].outcome,
                 CleanOutcome::Skipped { reason: "Contains a git repository".into() },
@@ -328,7 +267,7 @@ mod tests {
             );
         }
         c[0].reason = None;
-        let r = run_clean(&c, &none(), false, &|_| {});
+        let r = run(&c, false, &|_| {});
         assert_eq!(r[0].outcome, CleanOutcome::Skipped { reason: "Not eligible".into() });
         assert!(p.join("node_modules/a.bin").exists());
     }
@@ -348,13 +287,13 @@ mod tests {
         assert_eq!(c.len(), n);
         let stop = AtomicBool::new(false);
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let now = || {
+        let now = |_: &Arc<GitCache>| -> Result<Sources, String> {
             if calls.fetch_add(1, Ordering::SeqCst) == 1 {
                 stop.store(true, Ordering::SeqCst);
             }
-            Ok(none())
+            Ok(projects())
         };
-        let r = run_clean_live(&c, &now, &stop, false, &|_| {});
+        let r = run_clean(&c, &now, &stop, false, &|_| {});
         assert_eq!(r.len(), n);
         let mut stopped = 0;
         for (cand, res) in c.iter().zip(&r) {
@@ -379,9 +318,90 @@ mod tests {
         project(&root);
         let c = scan(&root);
         let n = std::sync::atomic::AtomicUsize::new(0);
-        run_clean(&c, &none(), true, &|_| {
+        run(&c, true, &|_| {
             n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(n.into_inner(), 1);
+    }
+
+    #[test]
+    fn kind_without_a_source_is_skipped() {
+        let (_t, root) = tmp();
+        let p = project(&root);
+        let mut c = scan(&root);
+        c[0].kind = CandidateKind::Cache;
+        let r = run(&c, false, &|_| {});
+        assert_eq!(r[0].outcome, CleanOutcome::Skipped { reason: "Sweep can't clean this kind of item".into() });
+        assert!(p.join("node_modules/a.bin").exists());
+    }
+
+    /// The scanned project folder plus a cache row (cleaned by a fake source
+    /// that frees nothing), the cache listed first by the caller.
+    fn project_and_cache(root: &Path) -> Vec<Candidate> {
+        project(root);
+        let mut cands = scan(root);
+        let mut cache = cands[0].clone();
+        cache.id = "cache:x".into();
+        cache.kind = CandidateKind::Cache;
+        cands.insert(0, cache);
+        cands
+    }
+
+    fn with_fake_cache() -> Sources {
+        let mut s = projects();
+        s.push(Box::new(FakeSource::new(CandidateKind::Cache, vec![])));
+        s
+    }
+
+    #[test]
+    fn parallel_kinds_are_cleaned_before_sequential_ones() {
+        let (_t, root) = tmp();
+        let cands = project_and_cache(&root);
+        let srcs = |_: &Arc<GitCache>| -> Result<Sources, String> { Ok(with_fake_cache()) };
+        let order = Mutex::new(Vec::new());
+        let out = run_clean(&cands, &srcs, &AtomicBool::new(false), true, &|r| {
+            order.lock().unwrap().push(r.id.clone())
+        });
+        assert_eq!(order.into_inner().unwrap(), vec![cands[1].id.clone(), "cache:x".to_string()]);
+        assert!(matches!(out[0].outcome, CleanOutcome::DryRun { .. }));
+        assert_eq!(out[1].outcome, CleanOutcome::Freed { bytes: 0 });
+    }
+
+    #[test]
+    fn stop_also_skips_items_cleaned_one_at_a_time() {
+        // Stop is pressed while the project folder is being cleaned: the
+        // cache after it never starts.
+        let (_t, root) = tmp();
+        let cands = project_and_cache(&root);
+        let stop = AtomicBool::new(false);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let srcs = |_: &Arc<GitCache>| -> Result<Sources, String> {
+            calls.fetch_add(1, Ordering::SeqCst);
+            stop.store(true, Ordering::SeqCst);
+            Ok(with_fake_cache())
+        };
+        let out = run_clean(&cands, &srcs, &stop, true, &|_| {});
+        assert!(matches!(out[0].outcome, CleanOutcome::DryRun { .. }), "{:?}", out[0].outcome);
+        assert_eq!(out[1].outcome, CleanOutcome::Skipped { reason: STOPPED.into() });
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the stopped cache read no settings");
+    }
+
+    #[test]
+    fn every_item_of_one_clean_shares_one_git_cache() {
+        let (_t, root) = tmp();
+        for p in ["p1", "p2"] {
+            write(&root.join(p).join("package.json"), 2);
+            write(&root.join(p).join("node_modules/a.bin"), 10);
+        }
+        let c = scan(&root);
+        let seen = Mutex::new(Vec::new());
+        let srcs = |g: &Arc<GitCache>| -> Result<Sources, String> {
+            seen.lock().unwrap().push(Arc::as_ptr(g) as usize);
+            Ok(projects())
+        };
+        run_clean(&c, &srcs, &AtomicBool::new(false), true, &|_| {});
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], seen[1]);
     }
 }
