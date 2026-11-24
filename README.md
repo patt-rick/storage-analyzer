@@ -33,10 +33,11 @@ are the only places looked at; overrides such as `CARGO_HOME` or
 | NuGet packages | `%USERPROFILE%\.nuget\packages` | `dotnet nuget locals global-packages --clear` with `NUGET_PACKAGES=<folder>` |
 
 If npm, Yarn, pip or dotnet isn't installed, Sweep deletes the folder itself.
-pnpm has no such fallback: without pnpm the store isn't offered. When Sweep
-deletes a cache itself it first renames the folder aside, so a delete that
-stops part-way never leaves a half-deleted cache the tool would trust; the
-reason names any leftover `*.sweep-deleting-*` folder for you to remove.
+pnpm has no such fallback: the store is listed but can't be selected (pnpm isn't
+installed; Sweep never deletes it by hand). When Sweep deletes a cache itself it
+first renames the folder aside, so a delete that stops part-way never leaves a
+half-deleted cache the tool would trust; the reason names any leftover
+`*.sweep-deleting-*` folder for you to remove.
 
 Caches over 1 GB are pre-ticked, except the pnpm store: pruning frees only the
 packages no project uses, so its size overstates what a clean frees. Caches are
