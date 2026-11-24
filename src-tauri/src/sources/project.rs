@@ -65,6 +65,17 @@ pub fn nested_in_another(paths: &[PathBuf]) -> Vec<bool> {
     nested
 }
 
+/// Path exclusions as the user typed them: trimmed, blank entries dropped (a
+/// blank entry would key as `\`, a prefix of every UNC path).
+fn user_paths(path_exclusions: &[String]) -> Vec<PathBuf> {
+    path_exclusions
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Everything the walker and safety checks must stay out of.
 pub struct SkipSet {
     prefixes: Vec<String>,
@@ -105,16 +116,17 @@ impl SkipSet {
         .iter()
         .filter_map(|k| env(k))
         .collect();
-        // A blank entry keys as `\`, a prefix of every UNC path: ignored.
-        prefixes.extend(
-            path_exclusions
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-        );
+        prefixes.extend(user_paths(path_exclusions));
         let users_root = env("USERPROFILE").and_then(|p| p.parent().map(Path::to_path_buf));
         SkipSet::new(prefixes, name_exclusions, users_root)
+    }
+
+    /// Only the user's own exclusions: no protected roots, no tool areas. For
+    /// sources allowed into tool areas at exact known locations (caches);
+    /// never for the project walker.
+    #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+    pub fn user_only(path_exclusions: &[String], name_exclusions: &[String]) -> Self {
+        SkipSet::new(user_paths(path_exclusions), name_exclusions, None)
     }
 
     /// Is `p` (normalized) at or under a skipped prefix, or in a tool area?
@@ -456,5 +468,23 @@ mod tests {
         fs::create_dir_all(p.join("package.json")).unwrap();
         write(&p.join("node_modules/a.js"), 2);
         assert!(find(std::slice::from_ref(&root), &none()).is_empty());
+    }
+
+    #[test]
+    fn user_only_keeps_user_exclusions_but_no_protected_areas() {
+        let (_t, root) = tmp();
+        let skip = SkipSet::user_only(
+            &[format!(" {} ", root.join("a").display()), "  ".into()],
+            &["keep".into()],
+        );
+        assert!(skip.skips_path(&root.join("a").join("x")));
+        assert!(!skip.skips_path(&root.join("b")));
+        assert!(skip.skips_any_name(&root.join("keep").join("x")));
+        assert!(!skip.skips_path(Path::new(r"\srv\share\code")), "blank entry ignored");
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let npm = norm(Path::new(&local)).join("npm-cache");
+            assert!(SkipSet::standard(&[], &[]).skips_path(&npm), "setup: protected for projects");
+            assert!(!skip.skips_path(&npm), "not protected for caches");
+        }
     }
 }

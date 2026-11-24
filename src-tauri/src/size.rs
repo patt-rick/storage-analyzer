@@ -25,6 +25,10 @@ pub struct Measured {
     /// Subfolders that couldn't be listed. Anything could be in them (even a
     /// `.git`), so a folder with any is never deleted.
     pub unreadable: u64,
+    /// Links (junctions, symlinks, mount points) met inside: counted, never
+    /// followed. A tool cleaning the folder might follow them.
+    #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+    pub links: u64,
 }
 
 /// The identity used to de-duplicate hard links, or `None` when the file id
@@ -42,6 +46,7 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
     let pnpm = dir.join(".pnpm").is_dir();
     let mut has_git = false;
     let mut unreadable = 0u64;
+    let mut links = 0u64;
     let mut bytes = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -63,6 +68,7 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
                 has_git = true;
             }
             if e.attributes & ATTR_REPARSE_POINT != 0 {
+                links += 1;
                 continue;
             }
             if e.attributes & ATTR_DIRECTORY != 0 {
@@ -85,7 +91,14 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
             }
         }
     }
-    Ok(Measured { bytes, pnpm, has_git, unreadable })
+    Ok(Measured { bytes, pnpm, has_git, unreadable, links })
+}
+
+/// What deleting `path` on its own would free: its own hard-link set, no
+/// cancel. `None` if it can't be measured.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+pub fn measure_alone(path: &Path) -> Option<Measured> {
+    size_of(path, &Seen::default(), &AtomicBool::new(false)).ok()
 }
 
 #[cfg(test)]
@@ -184,5 +197,30 @@ mod tests {
         assert!(size_of(&t.join("nope"), &Seen::default(), &AtomicBool::new(false)).is_err());
         write(&t.join("a"), 10);
         assert!(size_of(&t, &Seen::default(), &AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
+    fn links_inside_are_counted_never_followed() {
+        let (_g, t) = tmp();
+        write(&t.join("outside").join("big.bin"), 500_000);
+        let c = t.join("cand");
+        write(&c.join("a.bin"), 10);
+        assert_eq!(size(&c).links, 0);
+        fs::create_dir_all(c.join("sub")).unwrap();
+        junction(&c.join("sub").join("link"), &t.join("outside"));
+        let m = size(&c);
+        assert_eq!(m.links, 1);
+        assert!(m.bytes < 500_000, "the link's target is not counted");
+    }
+
+    #[test]
+    fn measure_alone_uses_a_fresh_link_set() {
+        let (_g, t) = tmp();
+        write(&t.join("x/a.bin"), 100_000);
+        fs::create_dir(t.join("y")).unwrap();
+        fs::hard_link(t.join("x/a.bin"), t.join("y/a.bin")).unwrap();
+        assert!(measure_alone(&t.join("x")).unwrap().bytes >= 100_000);
+        assert!(measure_alone(&t.join("y")).unwrap().bytes >= 100_000, "alone, the link counts");
+        assert!(measure_alone(&t.join("nope")).is_none());
     }
 }

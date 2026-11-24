@@ -133,6 +133,26 @@ pub fn no_links_on_path(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The folder at `path` is still the one scanned: present, not itself a link,
+/// the same canonical path as at scan time (`canonical`), and no link on any
+/// ancestor. Never follows links.
+#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
+pub fn still_same_folder(path: &Path, canonical: &str) -> Result<(), &'static str> {
+    match platform::is_reparse(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("No longer exists"),
+        Err(_) => return Err("Path can't be read"),
+        Ok(true) => return Err("Moved or replaced since the scan"),
+        Ok(false) => {}
+    }
+    let canon = fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if canon.is_empty() || canon != canonical {
+        return Err("Moved or replaced since the scan");
+    }
+    no_links_on_path(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,5 +466,21 @@ mod tests {
         fs::rename(r.join("tmp-rename"), r.join("über")).unwrap();
         let a = assess(&r.join("über/dist"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("tracks"));
+    }
+
+    #[test]
+    fn still_same_folder_checks_presence_links_and_canonical() {
+        let (_t, root) = tmp();
+        let d = root.join("d");
+        fs::create_dir_all(&d).unwrap();
+        let canon = fs::canonicalize(&d).unwrap().to_string_lossy().into_owned();
+        assert_eq!(still_same_folder(&d, &canon), Ok(()));
+        assert_eq!(still_same_folder(&d, "elsewhere"), Err("Moved or replaced since the scan"));
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::remove_dir(&d).unwrap();
+        assert_eq!(still_same_folder(&d, &canon), Err("No longer exists"));
+        junction(&d, &other);
+        assert_eq!(still_same_folder(&d, &canon), Err("Moved or replaced since the scan"));
     }
 }
