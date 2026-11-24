@@ -97,43 +97,63 @@ impl ScanSink for EventSink {
     }
 }
 
-#[tauri::command]
-pub fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
-    state.store.load_settings()
+/// Runs `f` on a blocking worker thread: these commands touch the disk
+/// (parse, canonicalize, fsync) and must never run on the UI thread.
+async fn blocking<T: Send + 'static>(
+    st: Arc<AppState>,
+    f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&st))
+        .await
+        .map_err(|e| format!("task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -> Result<(), String> {
-    state.store.save_settings(&settings).map_err(|e| e.to_string())
+pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
+    blocking(state.inner().clone(), |st| Ok(st.store.load_settings())).await
+}
+
+#[tauri::command]
+pub async fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -> Result<(), String> {
+    blocking(state.inner().clone(), move |st| {
+        st.store.save_settings(&settings).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Latest results, with the current exclusions applied (so "Never sweep this"
 /// sticks across reloads and restarts).
 #[tauri::command]
-pub fn get_results(state: State<'_, Arc<AppState>>) -> Option<ScanResult> {
-    let mut r = {
-        let mut last = state.last.lock().unwrap();
-        if last.is_none() {
-            *last = state.store.load_last_scan();
+pub async fn get_results(state: State<'_, Arc<AppState>>) -> Result<Option<ScanResult>, String> {
+    blocking(state.inner().clone(), |st| Ok(st.results())).await
+}
+
+impl AppState {
+    fn results(&self) -> Option<ScanResult> {
+        let mut r = {
+            let mut last = self.last.lock().unwrap();
+            if last.is_none() {
+                *last = self.store.load_last_scan();
+            }
+            last.clone()?
+        };
+        let settings = self.store.load_settings();
+        let skip = SkipSet::new(
+            settings.path_exclusions.iter().map(PathBuf::from),
+            &settings.name_exclusions,
+            None,
+        );
+        for c in r.candidates.iter_mut() {
+            let path = norm(&PathBuf::from(&c.path));
+            if c.eligible && (skip.skips_path(&path) || skip.skips_name(&c.folder)) {
+                c.eligible = false;
+                c.pre_ticked = false;
+                c.tick_reason = None;
+                c.reason = Some("Excluded by you".into());
+            }
         }
-        last.clone()?
-    };
-    let settings = state.store.load_settings();
-    let skip = SkipSet::new(
-        settings.path_exclusions.iter().map(PathBuf::from),
-        &settings.name_exclusions,
-        None,
-    );
-    for c in r.candidates.iter_mut() {
-        let path = norm(&PathBuf::from(&c.path));
-        if c.eligible && (skip.skips_path(&path) || skip.skips_name(&c.folder)) {
-            c.eligible = false;
-            c.pre_ticked = false;
-            c.tick_reason = None;
-            c.reason = Some("Excluded by you".into());
-        }
+        Some(r)
     }
-    Some(r)
 }
 
 /// Start a scan with a caller-chosen id (so the UI can match events that
@@ -228,20 +248,26 @@ pub async fn clean(
         });
 
         // Drop freed items from the stored results; shrink partial ones.
-        let mut last = st.last.lock().unwrap();
-        if let Some(scan) = last.as_mut() {
-            for r in &results {
-                match &r.outcome {
-                    CleanOutcome::Freed { .. } => scan.candidates.retain(|c| c.id != r.id),
-                    CleanOutcome::Partial { freed, .. } => {
-                        if let Some(c) = scan.candidates.iter_mut().find(|c| c.id == r.id) {
-                            c.size = c.size.map(|s| s.saturating_sub(*freed));
+        // Saved after the lock is released: the save syncs to disk.
+        let snapshot = {
+            let mut last = st.last.lock().unwrap();
+            last.as_mut().map(|scan| {
+                for r in &results {
+                    match &r.outcome {
+                        CleanOutcome::Freed { .. } => scan.candidates.retain(|c| c.id != r.id),
+                        CleanOutcome::Partial { freed, .. } => {
+                            if let Some(c) = scan.candidates.iter_mut().find(|c| c.id == r.id) {
+                                c.size = c.size.map(|s| s.saturating_sub(*freed));
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            let _ = st.store.save_last_scan(scan);
+                scan.clone()
+            })
+        };
+        if let Some(scan) = snapshot {
+            let _ = st.store.save_last_scan(&scan);
         }
         results
     })
