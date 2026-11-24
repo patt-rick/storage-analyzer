@@ -16,7 +16,6 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 
-pub const ATTR_READONLY: u32 = 0x1;
 pub const ATTR_DIRECTORY: u32 = 0x10;
 pub const ATTR_REPARSE_POINT: u32 = 0x400;
 pub const ATTR_OFFLINE: u32 = 0x1000;

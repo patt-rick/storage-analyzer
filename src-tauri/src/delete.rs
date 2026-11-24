@@ -3,45 +3,13 @@
 
 use std::fs;
 use std::io;
-use std::os::windows::fs::MetadataExt;
 use std::path::Path;
-
-use crate::platform::{ATTR_READONLY, ATTR_REPARSE_POINT};
 
 pub fn delete_tree(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(first) => {
-            clear_readonly(path);
-            match fs::remove_dir_all(path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err(first),
-            }
-        }
-    }
-}
-
-/// Clear read-only on everything under `dir`, never crossing a link.
-#[allow(clippy::permissions_set_readonly_false)]
-fn clear_readonly(dir: &Path) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.filter_map(Result::ok) {
-        let p = e.path();
-        let Ok(md) = fs::symlink_metadata(&p) else { continue };
-        let attrs = md.file_attributes();
-        if attrs & ATTR_REPARSE_POINT != 0 {
-            continue;
-        }
-        if attrs & ATTR_READONLY != 0 {
-            let mut perm = md.permissions();
-            perm.set_readonly(false);
-            let _ = fs::set_permissions(&p, perm);
-        }
-        if md.is_dir() {
-            clear_readonly(&p);
-        }
+        Err(e) => Err(e),
     }
 }
 
