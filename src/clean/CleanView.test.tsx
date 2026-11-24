@@ -284,6 +284,16 @@ test("a clean already running when the page loads is shown, stoppable, until it 
   expect(h.scan!.reload).toHaveBeenCalled();
 });
 
+test("a clean that ends while the page attaches is not shown forever", async () => {
+  // Its clean-done may be handled before the status reply: ask again.
+  h.api.scanStatus
+    .mockResolvedValueOnce({ busy: "cleaning", scanId: null, cleanDone: 2, cleanTotal: 5 })
+    .mockResolvedValue({ busy: "idle", scanId: null, cleanDone: 0, cleanTotal: 0 });
+  render(<CleanView />);
+  await waitFor(() => expect(h.scan!.reload).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: /^Cleaning/ })).toBeNull();
+});
+
 test("a clean the backend forced into a dry run is summarised as one", async () => {
   const s = await runClean(false, [{ id: "a", outcome: { status: "dryRun", bytes: 1000 } }]);
   expect(s.textContent).toContain(`Dry run: would free ${humanSize(1000)} from 1 folder.`);

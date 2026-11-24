@@ -112,15 +112,17 @@ export function CleanView() {
       events.onCleanProgress(() => {
         if (attached.current) setCleaning((p) => p && { ...p, done: p.done + 1 });
       }),
-      events.onCleanDone(() => {
-        if (!attached.current) return;
-        attached.current = false;
-        setCleaning(null);
-        setStopping(false);
-        setCloseOffer(false);
-        void reload.current().catch((e) => setError(String(e)));
-      }),
+      events.onCleanDone(() => ended()),
     ];
+    // The attached clean ended: drop its state, show the updated results.
+    function ended() {
+      if (!attached.current) return;
+      attached.current = false;
+      setCleaning(null);
+      setStopping(false);
+      setCloseOffer(false);
+      void reload.current().catch((e) => setError(String(e)));
+    }
     // Listening first: a clean ending from here on is seen.
     void Promise.all(offs)
       .then(() => api.scanStatus())
@@ -129,9 +131,14 @@ export function CleanView() {
           if (disposed || st.busy !== "cleaning" || reclaiming.current) return;
           attached.current = true;
           setCleaning({ done: st.cleanDone, total: st.cleanTotal });
+          // Its clean-done may have been handled before this reply: ask again.
+          return api.scanStatus().then((again) => {
+            if (!disposed && again.busy !== "cleaning") ended();
+          });
         },
         () => {},
-      );
+      )
+      .catch(() => {});
     return () => {
       disposed = true;
       offs.forEach((p) => void p.then((off) => off()));

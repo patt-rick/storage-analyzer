@@ -55,13 +55,15 @@ impl AppState {
         }
     }
 
-    fn claim(&self, what: Busy) -> Result<(), String> {
+    /// Set the state to `what` if Idle. The lock is returned held, so the
+    /// caller can set what goes with the new state before anyone reads it.
+    fn claim(&self, what: Busy) -> Result<std::sync::MutexGuard<'_, Busy>, String> {
         let mut b = self.busy.lock().unwrap();
         if *b != Busy::Idle {
             return Err("Sweep is busy; wait for the current scan or clean to finish".into());
         }
         *b = what;
-        Ok(())
+        Ok(b)
     }
 
     /// Closing the window mid-clean would end the app mid-delete; a scan
@@ -85,23 +87,35 @@ impl AppState {
         if *b == Busy::Cleaning {
             self.clean_stop.store(true, Ordering::SeqCst);
         }
-        close && *b != Busy::Cleaning
+        // Closing now: the request is used up (a later clean mustn't close).
+        if close && *b != Busy::Cleaning {
+            self.close_when_idle.store(false, Ordering::SeqCst);
+            return true;
+        }
+        false
     }
 
     /// After a clean has ended (Idle already set): should the window close?
+    /// Takes the request, so it closes once.
     fn close_after_clean(&self) -> bool {
-        self.close_when_idle.load(Ordering::SeqCst)
+        self.close_when_idle.swap(false, Ordering::SeqCst)
     }
 
     /// `claim(Scanning)`, recording `id` as the running scan under the same
     /// lock, so `status` never pairs "scanning" with another scan's id.
     fn claim_scan(&self, id: &str) -> Result<(), String> {
-        let mut b = self.busy.lock().unwrap();
-        if *b != Busy::Idle {
-            return Err("Sweep is busy; wait for the current scan or clean to finish".into());
-        }
-        *b = Busy::Scanning;
+        let _b = self.claim(Busy::Scanning)?;
         *self.scan_id.lock().unwrap() = Some(id.to_string());
+        Ok(())
+    }
+
+    /// `claim(Cleaning)`, clearing an earlier clean's stop flag and progress
+    /// under the same lock: a stop pressed as this clean starts sticks, and
+    /// `status` never shows the old counts.
+    fn claim_clean(&self) -> Result<(), String> {
+        let _b = self.claim(Busy::Cleaning)?;
+        self.clean_stop.store(false, Ordering::SeqCst);
+        *self.clean_progress.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
         Ok(())
     }
 
@@ -416,9 +430,7 @@ pub async fn clean(
     let st: Arc<AppState> = state.inner().clone();
     // Claim before reading the results, so no scan can replace them between
     // the check below and the clean.
-    st.claim(Busy::Cleaning)?;
-    // A stop pressed for an earlier clean doesn't carry over.
-    st.clean_stop.store(false, Ordering::SeqCst);
+    st.claim_clean()?;
     let idle = IdleOnDrop(st.clone());
     let cands = st.select(&scan_id, ids)?;
     let settings = st.settings()?;
@@ -673,6 +685,38 @@ mod tests {
         st.clean_item_done();
         let s = st.status();
         assert_eq!((s.busy, s.scan_id, s.clean_done, s.clean_total), ("cleaning", None, 1, 3));
+    }
+
+    #[test]
+    fn a_new_clean_starts_with_no_stop_and_no_progress() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim(Busy::Cleaning).unwrap();
+        st.clean_started(3);
+        st.clean_item_done();
+        st.request_stop(false);
+        *st.busy.lock().unwrap() = Busy::Idle;
+        st.claim_clean().unwrap();
+        assert!(!st.clean_stop.load(Ordering::SeqCst), "an old stop carried over");
+        let s = st.status();
+        assert_eq!((s.clean_done, s.clean_total), (0, 0), "an old clean's progress shown");
+        // A stop right after the claim sticks: nothing resets it later.
+        st.request_stop(false);
+        assert!(st.clean_stop.load(Ordering::SeqCst));
+        assert!(st.claim_clean().is_err());
+    }
+
+    #[test]
+    fn a_close_request_is_used_once() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim(Busy::Cleaning).unwrap();
+        assert!(!st.request_stop(true));
+        *st.busy.lock().unwrap() = Busy::Idle;
+        assert!(st.close_after_clean());
+        assert!(!st.close_after_clean(), "a later clean must not close the window");
+        assert!(st.request_stop(true), "idle: close at once");
+        assert!(!st.close_after_clean(), "the immediate close used the request");
     }
 
     #[test]
