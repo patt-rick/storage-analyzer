@@ -523,6 +523,27 @@ mod tests {
             }
         }
 
+        /// The control for the refusals below: the same rows, unchanged, are
+        /// cleaned (caches.rs tests `CacheSource::clean` alone; this runs the
+        /// whole `run_clean` path).
+        #[test]
+        fn an_unchanged_row_is_cleaned() {
+            let (_t, root) = tmp();
+            for s in subjects(&root) {
+                let out = s.clean_with(&[], false);
+                assert!(matches!(out, CleanOutcome::Freed { .. }), "{}: {out:?}", s.name);
+                let runs = s.tool_runs.load(Ordering::SeqCst);
+                if s.name == "npm (tool)" {
+                    // The fake tool succeeds and deletes nothing.
+                    assert_eq!(runs, 1, "{}", s.name);
+                    assert!(s.folder.join("keep.bin").exists(), "{}: deleted by hand", s.name);
+                } else {
+                    assert_eq!(runs, 0, "{}: a tool ran", s.name);
+                    assert!(!s.folder.exists(), "{}: not deleted", s.name);
+                }
+            }
+        }
+
         #[test]
         fn folder_swapped_for_a_junction_after_the_scan() {
             refuses_after(

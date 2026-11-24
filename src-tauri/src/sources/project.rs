@@ -53,14 +53,25 @@ fn key(p: &Path) -> String {
     s
 }
 
-/// For each path, the outermost path of the list it lies strictly inside
-/// (by index; that one is inside no other), or `None`. Compared on whole
+/// Where a path lies among the others: in the same folder as an earlier one
+/// (equal keys), or strictly inside another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    Same(usize),
+    Inside(usize),
+}
+
+/// For each path, the outermost path of the list it lies strictly inside, or
+/// the first-listed path equal to it (by index; that one is inside no other
+/// and equal to none listed before it), or `None`. Compared on whole
 /// components, case-insensitively (callers pass normalized paths).
 /// Overlapping roots (one inside a `target`) can report a folder inside
-/// another candidate; deleting both would overlap.
-pub fn outermost_container(paths: &[PathBuf]) -> Vec<Option<usize>> {
+/// another candidate; deleting both would overlap. Equal paths are one
+/// folder: a row inside them points at the first-listed.
+pub fn outermost_container(paths: &[PathBuf]) -> Vec<Option<Container>> {
     let keys: Vec<String> = paths.iter().map(|p| key(p)).collect();
     let mut order: Vec<usize> = (0..keys.len()).collect();
+    // Stable: equal keys keep their listed order, so the first-listed leads.
     order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
     // Sorted, everything under a key follows it in one run: compare each
     // key with the last one kept.
@@ -69,7 +80,8 @@ pub fn outermost_container(paths: &[PathBuf]) -> Vec<Option<usize>> {
     for i in order {
         let k = keys[i].as_str();
         match kept {
-            Some(top) if k.starts_with(keys[top].as_str()) && k != keys[top] => outer[i] = Some(top),
+            Some(top) if k == keys[top] => outer[i] = Some(Container::Same(top)),
+            Some(top) if k.starts_with(keys[top].as_str()) => outer[i] = Some(Container::Inside(top)),
             _ => kept = Some(i),
         }
     }
@@ -435,8 +447,21 @@ mod tests {
             p(r"C:\a\b\dist\c\node_modules"),
         ];
         let outer = outermost_container(&all);
-        assert_eq!(outer, vec![None, Some(0), None, None, Some(3)]);
+        let inside = |i| Some(Container::Inside(i));
+        assert_eq!(outer, vec![None, inside(0), None, None, inside(3)]);
         assert!(outermost_container(&[]).is_empty());
+    }
+
+    #[test]
+    fn equal_paths_are_duplicates_of_the_first_listed() {
+        let p = |s: &str| PathBuf::from(s);
+        let same = |i| Some(Container::Same(i));
+        let inside = |i| Some(Container::Inside(i));
+        // A row inside the folder points at the first-listed of the equal paths.
+        let all = [p(r"C:\a\b\x"), p(r"C:\a\b"), p(r"c:\A/B\"), p(r"C:\a\B")];
+        assert_eq!(outermost_container(&all), vec![inside(1), None, same(1), same(1)]);
+        let all = [p(r"C:\a\B"), p(r"C:\a\b\x"), p(r"C:\a\b")];
+        assert_eq!(outermost_container(&all), vec![None, inside(0), same(0)]);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use crate::defaults;
 use crate::model::{now_secs, Candidate, CandidateKind, ScanResult};
 use crate::size::{self, Seen};
-use crate::sources::project::{outermost_container, WalkStats};
+use crate::sources::project::{outermost_container, Container, WalkStats};
 use crate::sources::{self, ScanCtx, Sources};
 
 pub trait ScanSink: Sync {
@@ -82,42 +82,51 @@ impl FirstSeen {
     }
 }
 
-/// Drop every candidate that lies inside another. A root inside a candidate
-/// (`C:\p` and `C:\p\target\sub`) reports folders the outer candidate
-/// already covers; judged on paths (step 1) and, across every kind, on
-/// canonical folders, so no two cleans can overlap. Candidates without a
-/// canonical path are left out of the second check: an empty path would key
-/// as `\`, a prefix of every `\\?\` path. A refused row dropped this way
-/// refuses every row kept that contains it. The UI drops the others, and
-/// picks up those refusals, at the `scan-done` reload.
+/// Drop every candidate that lies inside another, or in the same folder as
+/// one listed before it. A root inside a candidate (`C:\p` and
+/// `C:\p\target\sub`) reports folders the outer candidate already covers;
+/// judged on paths (step 1) and, across every kind, on canonical folders, so
+/// no two cleans can overlap. Candidates without a canonical path are left
+/// out of the second check: an empty path would key as `\`, a prefix of
+/// every `\\?\` path. A refused row dropped this way refuses every row kept
+/// that contains it ("Holds a refused folder: ..."), or that is the same
+/// folder (its reason as is). The UI drops the others, and picks up those
+/// refusals, at the `scan-done` reload.
 fn drop_nested(cands: &mut Vec<Candidate>, now: i64, age_days: u32) {
     let n = cands.len();
-    // `outer[i]`: the rows `i` lies inside, by either check.
-    let mut outer: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // `outer[i]`: the rows `i` lies inside (or is the same folder as), by
+    // either check, with whether it lies strictly inside.
+    let mut outer: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n];
+    let link = |c: Container, at: &dyn Fn(usize) -> usize| match c {
+        Container::Same(j) => (at(j), false),
+        Container::Inside(j) => (at(j), true),
+    };
     let paths: Vec<PathBuf> = cands.iter().map(|c| PathBuf::from(&c.path)).collect();
     for (i, o) in outermost_container(&paths).into_iter().enumerate() {
-        outer[i].extend(o);
+        outer[i].extend(o.map(|c| link(c, &|j| j)));
     }
     let with_canon: Vec<usize> = (0..n).filter(|&i| !cands[i].canonical.is_empty()).collect();
     let canon: Vec<PathBuf> = with_canon.iter().map(|&i| PathBuf::from(&cands[i].canonical)).collect();
     for (k, o) in outermost_container(&canon).into_iter().enumerate() {
-        outer[with_canon[k]].extend(o.map(|j| with_canon[j]));
+        outer[with_canon[k]].extend(o.map(|c| link(c, &|j| with_canon[j])));
     }
     let nested: Vec<bool> = outer.iter().map(|o| !o.is_empty()).collect();
     // An outermost row of one check may lie inside another row by the
-    // other check: follow the containers until rows that stay.
+    // other check: follow the containers until rows that stay. The reason
+    // is about a folder inside once any step was strictly inside.
     for i in 0..n {
         let Some(reason) = nested[i].then(|| carried_refusal(&cands[i])).flatten() else { continue };
-        let mut seen = vec![false; n];
+        let holds = format!("Holds a refused folder: {reason}");
+        let mut seen = vec![[false; 2]; n];
         let mut todo = outer[i].clone();
-        while let Some(j) = todo.pop() {
-            if std::mem::replace(&mut seen[j], true) {
+        while let Some((j, inside)) = todo.pop() {
+            if std::mem::replace(&mut seen[j][usize::from(inside)], true) {
                 continue;
             }
             if nested[j] {
-                todo.extend(&outer[j]);
+                todo.extend(outer[j].iter().map(|&(k, deeper)| (k, inside || deeper)));
             } else {
-                refuse(&mut cands[j], &reason, now, age_days);
+                refuse(&mut cands[j], if inside { &holds } else { &reason }, now, age_days);
             }
         }
     }
@@ -513,14 +522,21 @@ mod tests {
         run_scan(&inp, &AtomicBool::new(false), &VecSink::default())
     }
 
+    const REFUSED: &str = "Is a link or cloud folder";
+    const HOLDS_REFUSED: &str = "Holds a refused folder: Is a link or cloud folder";
+
     fn assert_one_refused(r: &ScanResult, order: &str) {
+        assert_one_refused_as(r, order, REFUSED);
+    }
+
+    fn assert_one_refused_as(r: &ScanResult, order: &str, reason: &str) {
         let rows: Vec<(&str, bool, Option<&str>)> =
             r.candidates.iter().map(|c| (c.id.as_str(), c.eligible, c.reason.as_deref())).collect();
         assert_eq!(r.candidates.len(), 1, "{order}: {rows:?}");
         let c = &r.candidates[0];
         assert!(!c.eligible, "{order}: {rows:?}");
         assert!(!c.pre_ticked, "{order}");
-        assert_eq!(c.reason.as_deref(), Some("Is a link or cloud folder"), "{order}");
+        assert_eq!(c.reason.as_deref(), Some(reason), "{order}");
     }
 
     #[test]
@@ -558,8 +574,64 @@ mod tests {
                 (vec![inner.clone(), outer.clone()], "inner first"),
             ] {
                 let r = scan_reports(items);
-                assert_one_refused(&r, order);
+                // Carried onto the container, the reason says it is about a
+                // folder inside it.
+                assert_one_refused_as(&r, order, HOLDS_REFUSED);
                 assert_eq!(r.candidates[0].id, "cache:outer", "{order}");
+            }
+        }
+    }
+
+    /// `ok` reported again under another id at an equal path key: the
+    /// folder-and-id check of the first report misses both.
+    fn equal_path_copies(ok: &Candidate, id: &str) -> [Candidate; 2] {
+        let by_path = Candidate { canonical: String::new(), ..ok.clone() };
+        let by_folder = Candidate {
+            path: format!("{}-elsewhere", ok.path),
+            canonical: format!(r"{}\", ok.canonical),
+            ..ok.clone()
+        };
+        [by_path, by_folder].map(|c| Candidate { id: id.into(), ..c })
+    }
+
+    #[test]
+    fn rows_at_an_equal_path_are_one_row_and_share_a_refusal_in_either_order() {
+        let (_t, root) = tmp();
+        let ok = listed_folder(&root, "cache:a");
+        for bad in equal_path_copies(&refused_copy(&ok, "cache:b"), "cache:b") {
+            for (items, order, first) in [
+                (vec![ok.clone(), bad.clone()], "eligible first", "cache:a"),
+                (vec![bad.clone(), ok.clone()], "refused first", "cache:b"),
+            ] {
+                let r = scan_reports(items);
+                assert_one_refused(&r, order);
+                assert_eq!(r.candidates[0].id, first, "{order}: the first report is kept");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_row_inside_rows_at_an_equal_path_refuses_the_one_kept_in_either_order() {
+        let (_t, root) = tmp();
+        let a = listed_folder(&root, "cache:a");
+        let inner = Candidate {
+            path: format!(r"{}\sub", a.path),
+            canonical: format!(r"{}\sub", a.canonical),
+            ..refused_copy(&a, "cache:inner")
+        };
+        for b in equal_path_copies(&a, "cache:b") {
+            for items in [
+                vec![a.clone(), b.clone(), inner.clone()],
+                vec![b.clone(), a.clone(), inner.clone()],
+                vec![inner.clone(), a.clone(), b.clone()],
+                vec![inner.clone(), b.clone(), a.clone()],
+            ] {
+                let order: Vec<String> = items.iter().map(|c| c.id.clone()).collect();
+                let first = order.iter().find(|id| *id != "cache:inner").unwrap().clone();
+                let order = order.join(",");
+                let r = scan_reports(items);
+                assert_one_refused_as(&r, &order, HOLDS_REFUSED);
+                assert_eq!(r.candidates[0].id, first, "{order}");
             }
         }
     }
