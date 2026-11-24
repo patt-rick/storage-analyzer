@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Nested size tree. `size` is bytes; for dirs it is the bottom-up sum.
 #[derive(Debug, Clone, Serialize)]
@@ -54,4 +54,73 @@ pub struct ScanSummary {
     pub excluded: u64,
     pub drive_total: u64,
     pub drive_free: u64,
+}
+
+use crate::git::GitBadge;
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CandidateKind {
+    ProjectFolder,
+}
+
+/// One thing Sweep could delete. `id` is the path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub id: String,
+    pub kind: CandidateKind,
+    pub path: String,
+    /// Folder name, e.g. `node_modules`.
+    pub folder: String,
+    /// The project folder containing it.
+    pub project: String,
+    pub size: Option<u64>,
+    pub badge: GitBadge,
+    pub last_touched: Option<i64>,
+    pub eligible: bool,
+    /// Why it isn't eligible.
+    pub reason: Option<String>,
+    /// Extra information (e.g. pnpm sharing).
+    pub note: Option<String>,
+    pub pre_ticked: bool,
+    /// Why an eligible item was not pre-ticked (shown on the row).
+    pub tick_reason: Option<String>,
+    /// Canonical path at scan time; a mismatch at delete time skips the item.
+    pub canonical: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub scan_id: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub candidates: Vec<Candidate>,
+    pub skipped_dirs: u64,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum CleanOutcome {
+    Freed { bytes: u64 },
+    Partial { freed: u64, reason: String },
+    Failed { reason: String },
+    Skipped { reason: String },
+    DryRun { bytes: u64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanItemResult {
+    pub id: String,
+    pub outcome: CleanOutcome,
 }

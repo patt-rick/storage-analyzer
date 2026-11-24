@@ -1,6 +1,7 @@
 mod categories;
 mod git;
 mod commands;
+mod defaults;
 mod delete;
 mod drives;
 mod exclude;
