@@ -21,7 +21,7 @@ pub fn space_for_path(path: &Path) -> (u64, u64) {
         let mount = d.mount_point().to_string_lossy().to_ascii_lowercase();
         if p.starts_with(&mount) {
             let len = mount.len();
-            if best.map_or(true, |(bl, _, _)| len > bl) {
+            if best.is_none_or(|(bl, _, _)| len > bl) {
                 best = Some((len, d.total_space(), d.available_space()));
             }
         }

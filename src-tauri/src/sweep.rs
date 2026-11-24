@@ -14,7 +14,7 @@ use crate::git::GitCache;
 use crate::model::{now_secs, Candidate, CandidateKind, ScanResult};
 use crate::safety;
 use crate::size::{self, Seen};
-use crate::sources::project::{find_candidates, Found, SkipSet, WalkStats};
+use crate::sources::project::{find_candidates, nested_in_another, Found, SkipSet, WalkStats};
 
 pub const PNPM_NOTE: &str =
     "Shared with the pnpm store: deleting it may free little while the store remains";
@@ -92,6 +92,12 @@ pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> 
         found.lock().unwrap().push(c);
     });
     let mut cands = found.into_inner().unwrap();
+    // A root inside a candidate (`C:\p` and `C:\p\target\sub`) reports
+    // folders the outer candidate already covers: keep only the outer one.
+    // The UI drops the others at the `scan-done` reload.
+    let paths: Vec<PathBuf> = cands.iter().map(|c| PathBuf::from(&c.path)).collect();
+    let mut nested = nested_in_another(&paths).into_iter();
+    cands.retain(|_| !nested.next().unwrap_or(false));
 
     let seen = Seen::default();
     cands.par_iter_mut().for_each(|c| {
@@ -127,7 +133,7 @@ pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> 
             }
         }
     });
-    cands.sort_by(|a, b| b.size.cmp(&a.size));
+    cands.sort_by_key(|c| std::cmp::Reverse(c.size));
 
     ScanResult {
         scan_id: input.scan_id.clone(),
@@ -186,6 +192,23 @@ mod tests {
         assert_eq!(sink.found.lock().unwrap().len(), 1);
         assert_eq!(sink.sized.lock().unwrap().len(), 1);
         assert!(!r.cancelled);
+    }
+
+    #[test]
+    fn candidate_inside_another_candidate_is_dropped() {
+        // A root inside `target`: its own walk finds a folder the outer
+        // candidate already covers. Deleting both would overlap.
+        let (_t, root) = tmp();
+        write(&root.join("p/Cargo.toml"), 2);
+        write(&root.join("p/target/x.o"), 2);
+        write(&root.join("p/target/sub/package.json"), 2);
+        write(&root.join("p/target/sub/node_modules/a.js"), 2);
+        let mut i = input(&root);
+        i.roots.push(root.join("p/target/sub"));
+        let r = run_scan(&i, &AtomicBool::new(false), &VecSink::default());
+        let paths: Vec<&str> = r.candidates.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with("target"), "{paths:?}");
     }
 
     #[test]

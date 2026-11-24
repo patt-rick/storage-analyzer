@@ -115,6 +115,19 @@ test("a refused auto-scan is reported", async () => {
   expect(result.current.scanning).toBe(false);
 });
 
+test("a refused Rescan keeps the results that were on screen", async () => {
+  h.api.getResults.mockResolvedValue(fresh({ candidates: [cand({ id: "a", preTicked: true }), cand({ id: "b" })] }));
+  const hook = renderHook(() => useScan());
+  await waitFor(() => expect(hook.result.current.selection.has("a")).toBe(true));
+  act(() => hook.result.current.toggle(cand({ id: "b" })));
+  h.api.scanStart.mockRejectedValue("Sweep is busy");
+  await act(() => hook.result.current.start().catch(() => {}));
+  expect(hook.result.current.scanning).toBe(false);
+  expect(hook.result.current.result!.scanId).toBe("old");
+  expect(hook.result.current.result!.candidates.map((c) => c.id)).toEqual(["a", "b"]);
+  expect([...hook.result.current.selection].sort()).toEqual(["a", "b"]);
+});
+
 test("scan-done keeps the user's mid-scan tick choices for rows still eligible", async () => {
   const { hook, id } = await startScan();
   const a = cand({ id: "a", preTicked: true });

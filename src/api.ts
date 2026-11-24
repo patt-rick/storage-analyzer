@@ -49,6 +49,12 @@ export interface CleanItemResult {
   outcome: CleanOutcome;
 }
 
+/** A clean's outcomes, plus notes that didn't stop it (e.g. history not written). */
+export interface CleanResponse {
+  results: CleanItemResult[];
+  notes: string[];
+}
+
 export interface CandidateFound {
   scanId: string;
   candidate: Candidate;
@@ -70,7 +76,7 @@ export const api = {
   scanCancel: () => invoke<void>("scan_cancel"),
   getResults: () => invoke<ScanResult | null>("get_results"),
   clean: (scanId: string, ids: string[], dryRun: boolean) =>
-    invoke<CleanItemResult[]>("clean", { scanId, ids, dryRun }),
+    invoke<CleanResponse>("clean", { scanId, ids, dryRun }),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   reveal: (path: string) => invoke<void>("open_in_explorer", { path }),

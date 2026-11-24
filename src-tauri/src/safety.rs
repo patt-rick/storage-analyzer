@@ -376,7 +376,7 @@ mod tests {
         write(&pkg.join("dist/a.js"), 2);
         let nm = short_path(&root.join("node_modules"));
         if nm == root.join("node_modules") {
-            eprintln!("note: this volume makes no 8.3 short names; nothing to check");
+            eprintln!("SKIPPED: no 8.3 short names on this volume ({}); this check did not run", root.display());
             return;
         }
         let a = assess(&nm.join("pkg").join("dist"), &none(), &GitCache::default());
@@ -390,7 +390,7 @@ mod tests {
         write(&root.join("keepthisone/p/node_modules/a.js"), 2);
         let keep = short_path(&root.join("keepthisone"));
         if keep == root.join("keepthisone") {
-            eprintln!("note: this volume makes no 8.3 short names; nothing to check");
+            eprintln!("SKIPPED: no 8.3 short names on this volume ({}); this check did not run", root.display());
             return;
         }
         let skip = SkipSet::new(Vec::<PathBuf>::new(), &["keepthisone".to_string()], None);

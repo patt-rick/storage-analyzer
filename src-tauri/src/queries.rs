@@ -75,7 +75,7 @@ pub fn largest_files(node: &FileNode, node_path: &Path, limit: usize) -> Vec<Fil
             size: h.size,
         })
         .collect();
-    out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    out.sort_unstable_by_key(|x| std::cmp::Reverse(x.size));
     out
 }
 
@@ -146,7 +146,7 @@ pub fn type_breakdown(node: &FileNode) -> Vec<CategoryUsage> {
             count,
         })
         .collect();
-    out.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes));
+    out.sort_unstable_by_key(|x| std::cmp::Reverse(x.bytes));
     out
 }
 

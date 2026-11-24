@@ -80,7 +80,7 @@ fn build_dir(path: &Path, name: String, excluder: &Excluder, progress: &Progress
         .filter_map(|e| node_from_entry(e, excluder, progress))
         .collect();
 
-    children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    children.sort_unstable_by_key(|x| std::cmp::Reverse(x.size));
     let size = children.iter().map(|c| c.size).sum();
 
     // Batch progress for this directory's *direct* files into a single atomic

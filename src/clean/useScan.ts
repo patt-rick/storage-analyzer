@@ -35,7 +35,14 @@ export function useScan() {
     return r;
   }, [show]);
 
+  // What is on screen, so a refused scan can put it back.
+  const shown = useRef<{ result: ScanResult | null; selection: Set<string> }>({ result: null, selection: new Set() });
+  useEffect(() => {
+    shown.current = { result, selection };
+  }, [result, selection]);
+
   const start = useCallback(async () => {
+    const prev = { ...shown.current, scanId: scanId.current, touched: touched.current };
     const id = crypto.randomUUID();
     scanId.current = id;
     touched.current = new Map();
@@ -53,7 +60,13 @@ export function useScan() {
     try {
       await api.scanStart(id);
     } catch (e) {
-      scanId.current = null;
+      // Refused (busy, unreadable settings): the previous results stay.
+      if (scanId.current === id) {
+        scanId.current = prev.scanId;
+        touched.current = prev.touched;
+        show(prev.result);
+        setSelection(prev.selection);
+      }
       setScanning(false);
       throw e;
     }

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Candidate, CleanItemResult, Settings } from "../api";
+import type { Candidate, CleanItemResult, CleanResponse, Settings } from "../api";
 import { humanSize } from "../format";
-import { CleanView } from "./CleanView";
+import { CleanView, cleanSummary } from "./CleanView";
 import { cand } from "./testData";
 
 const h = vi.hoisted(() => ({
@@ -72,7 +72,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   h.api.getSettings.mockResolvedValue(settings());
-  h.api.clean.mockResolvedValue([]);
+  h.api.clean.mockResolvedValue({ results: [], notes: [] });
   fakeScan(
     [cand({ id: "a", size: 1000 }), cand({ id: "b", size: 2000, eligible: false, reason: "Excluded by you" })],
     ["a", "b"],
@@ -164,7 +164,7 @@ test("Never sweep this does not duplicate an exclusion that differs only in case
 
 async function runClean(dryRun: boolean, results: CleanItemResult[]) {
   h.api.getSettings.mockResolvedValue(settings({ dryRun }));
-  h.api.clean.mockResolvedValue(results);
+  h.api.clean.mockResolvedValue({ results, notes: [] });
   render(<CleanView />);
   await confirm();
   fireEvent.click(screen.getByRole("button", { name: dryRun ? "Run dry run" : "Delete permanently" }));
@@ -213,7 +213,7 @@ test("cancelling settings does not reload", async () => {
 });
 
 test("Never sweep this is disabled while a clean runs", async () => {
-  let finish!: (r: CleanItemResult[]) => void;
+  let finish!: (r: CleanResponse) => void;
   h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
   render(<CleanView />);
   await confirm();
@@ -225,7 +225,7 @@ test("Never sweep this is disabled while a clean runs", async () => {
   expect(item.disabled).toBe(true);
   fireEvent.click(item);
   expect(h.api.setSettings).not.toHaveBeenCalled();
-  await act(async () => finish([]));
+  await act(async () => finish({ results: [], notes: [] }));
 });
 
 test("closing mid-clean explains why the window stays open", async () => {
@@ -235,8 +235,34 @@ test("closing mid-clean explains why the window stays open", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("Cleaning — wait for it to finish");
 });
 
+test("a clean the backend forced into a dry run is summarised as one", async () => {
+  const s = await runClean(false, [{ id: "a", outcome: { status: "dryRun", bytes: 1000 } }]);
+  expect(s.textContent).toContain(`Dry run: would free ${humanSize(1000)} from 1 folder.`);
+});
+
+test("summary mode comes from the outcomes, the snapshot only when they can't tell", () => {
+  const dry = [{ id: "a", outcome: { status: "dryRun" as const, bytes: 1 } }];
+  const freed = [{ id: "a", outcome: { status: "freed" as const, bytes: 1 } }];
+  const skipped = [{ id: "a", outcome: { status: "skipped" as const, reason: "x" } }];
+  expect(cleanSummary(dry, false)).toMatch(/^Dry run/);
+  expect(cleanSummary(freed, true)).toMatch(/^Freed/);
+  expect(cleanSummary(skipped, true)).toMatch(/^Dry run/);
+  expect(cleanSummary(skipped, false)).toMatch(/^Nothing was freed/);
+});
+
+test("a failed history write is shown after the clean", async () => {
+  h.api.clean.mockResolvedValue({
+    results: [{ id: "a", outcome: { status: "freed", bytes: 1000 } }],
+    notes: ["Couldn't write the clean history: disk full"],
+  });
+  render(<CleanView />);
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  expect((await screen.findByRole("status")).textContent).toContain("Couldn't write the clean history: disk full");
+});
+
 test("confirming twice cleans once", async () => {
-  let finish!: (r: CleanItemResult[]) => void;
+  let finish!: (r: CleanResponse) => void;
   h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
   render(<CleanView />);
   await confirm();
@@ -246,6 +272,6 @@ test("confirming twice cleans once", async () => {
     del.click();
   });
   await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
-  await act(async () => finish([]));
+  await act(async () => finish({ results: [], notes: [] }));
   expect(h.api.clean).toHaveBeenCalledTimes(1);
 });

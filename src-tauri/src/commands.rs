@@ -139,12 +139,12 @@ fn with_node<T>(
 
 #[tauri::command]
 pub fn get_children(state: State<'_, SharedScan>, path: String) -> Result<Vec<NodeView>, String> {
-    with_node(&state, &path, |node, p| queries::children_of(node, p))
+    with_node(&state, &path, queries::children_of)
 }
 
 #[tauri::command]
 pub fn get_treemap(state: State<'_, SharedScan>, path: String) -> Result<Vec<TreemapItem>, String> {
-    with_node(&state, &path, |node, p| queries::treemap_of(node, p))
+    with_node(&state, &path, queries::treemap_of)
 }
 
 #[tauri::command]

@@ -18,9 +18,14 @@ function freedOf(r: CleanItemResult): number {
 
 const folders = (n: number) => `${n} ${n === 1 ? "folder" : "folders"}`;
 
-/** One line for a finished clean, in the mode the user confirmed. */
-export function cleanSummary(results: CleanItemResult[], dryRun: boolean): string {
+/**
+ * One line for a finished clean. The mode comes from the outcomes (the
+ * backend can force a dry run); `dryRun`, the mode the user confirmed, only
+ * when they can't tell (all skipped, or none).
+ */
+export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolean): string {
   const count = (...st: string[]) => results.filter((r) => st.includes(r.outcome.status)).length;
+  const dryRun = count("dryRun") > 0 ? true : count("freed", "partial", "failed") > 0 ? false : confirmedDryRun;
   const bytes = humanSize(results.reduce((s, r) => s + freedOf(r), 0));
   const done = count("freed", "dryRun");
   const partial = count("partial");
@@ -60,7 +65,9 @@ export function CleanView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [cleaning, setCleaning] = useState<{ done: number; total: number } | null>(null);
-  const [summary, setSummary] = useState<{ results: CleanItemResult[]; dryRun: boolean } | null>(null);
+  const [summary, setSummary] = useState<{ results: CleanItemResult[]; dryRun: boolean; notes: string[] } | null>(
+    null,
+  );
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,12 +122,12 @@ export function CleanView() {
     let off: (() => void) | null = null;
     try {
       off = await events.onCleanProgress(() => setCleaning((p) => p && { ...p, done: p.done + 1 }));
-      const results = await api.clean(
+      const { results, notes } = await api.clean(
         c.scanId,
         c.items.map((x) => x.id),
         c.dryRun,
       );
-      setSummary({ results, dryRun: c.dryRun });
+      setSummary({ results, dryRun: c.dryRun, notes });
       await scan.reload();
     } catch (e) {
       setError(String(e));
@@ -193,6 +200,9 @@ export function CleanView() {
       {summary && (
         <div className="toolbar" role="status">
           {cleanSummary(summary.results, summary.dryRun)}
+          {summary.notes.map((n) => (
+            <span key={n}>{n}</span>
+          ))}
           {problems.map((r) => (
             <span key={r.id} title={r.id}>
               {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}

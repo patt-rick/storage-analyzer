@@ -125,6 +125,47 @@ impl ScanSink for EventSink {
     }
 }
 
+/// What a clean returns: each item's outcome, plus notes the user should
+/// see that didn't stop the clean (e.g. the history couldn't be written).
+#[derive(Serialize)]
+pub struct CleanResponse {
+    results: Vec<CleanItemResult>,
+    notes: Vec<String>,
+}
+
+/// The clean history, written per item as it finishes, so a crash mid-clean
+/// still records the deletes that already happened. A failed write never
+/// fails the clean; the first one per clean is returned as a note for the UI.
+struct HistoryLog<'a> {
+    store: &'a Store,
+    /// Keeps lines from the 4 workers whole.
+    lock: Mutex<()>,
+    warned: AtomicBool,
+}
+
+impl<'a> HistoryLog<'a> {
+    fn new(store: &'a Store) -> Self {
+        HistoryLog { store, lock: Mutex::new(()), warned: AtomicBool::new(false) }
+    }
+
+    fn record(&self, r: &CleanItemResult, dry_run: bool) -> Option<String> {
+        let written = {
+            let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.store.append_history(&[HistoryEntry {
+                at: now_secs(),
+                path: r.id.clone(),
+                outcome: r.outcome.clone(),
+                dry_run,
+            }])
+        };
+        match written {
+            Ok(()) => None,
+            Err(_) if self.warned.swap(true, Ordering::SeqCst) => None,
+            Err(e) => Some(format!("Couldn't write the clean history: {e}")),
+        }
+    }
+}
+
 /// Runs `f` on a blocking worker thread: these commands touch the disk
 /// (parse, canonicalize, fsync) and must never run on the UI thread.
 async fn blocking<T: Send + 'static>(
@@ -285,7 +326,7 @@ pub async fn clean(
     scan_id: String,
     ids: Vec<String>,
     dry_run: bool,
-) -> Result<Vec<CleanItemResult>, String> {
+) -> Result<CleanResponse, String> {
     let st: Arc<AppState> = state.inner().clone();
     // Claim before reading the results, so no scan can replace them between
     // the check below and the clean.
@@ -299,19 +340,13 @@ pub async fn clean(
         // mismatch can only make the clean safer.
         let dry = dry_run || settings.dry_run;
         // Exclusions are read again per item: one added mid-clean counts.
-        // History is written per item as it finishes, so a crash mid-clean
-        // still records the deletes that already happened. The lock keeps
-        // lines from the 4 workers whole.
-        let history_lock = Mutex::new(());
+        let history = HistoryLog::new(&st.store);
+        // Returned with the results, not sent as events: an event could
+        // arrive after the reply and never be shown.
+        let notes = Mutex::new(Vec::new());
         let results = clean::run_clean_live(&cands, &|| st.skip_now(), dry, &|r| {
-            {
-                let _g = history_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = st.store.append_history(&[HistoryEntry {
-                    at: now_secs(),
-                    path: r.id.clone(),
-                    outcome: r.outcome.clone(),
-                    dry_run: dry,
-                }]);
+            if let Some(note) = history.record(r, dry) {
+                notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
             let _ = app.emit("clean-progress", r);
         });
@@ -342,7 +377,8 @@ pub async fn clean(
         if let Some(scan) = snapshot.filter(|s| !s.cancelled) {
             let _ = st.store.save_last_scan(&scan);
         }
-        results
+        let notes = notes.into_inner().unwrap_or_else(|e| e.into_inner());
+        CleanResponse { results, notes }
     })
     .await
     .map_err(|e| format!("clean task failed: {e}"))
@@ -473,6 +509,24 @@ mod tests {
         *st.busy.lock().unwrap() = Busy::Idle;
         st.claim(Busy::Cleaning).unwrap();
         assert!(st.blocks_close());
+    }
+
+    #[test]
+    fn a_failed_history_write_is_reported_once() {
+        let t = tempfile::tempdir().unwrap();
+        // A file where the store's folder should be: every write fails.
+        let blocked = t.path().join("Sweep");
+        std::fs::write(&blocked, "x").unwrap();
+        let store = Store::new(blocked);
+        let log = HistoryLog::new(&store);
+        let r = CleanItemResult { id: "p".into(), outcome: CleanOutcome::Freed { bytes: 1 } };
+        let first = log.record(&r, false);
+        assert!(first.as_deref().is_some_and(|m| m.contains("history")), "{first:?}");
+        assert_eq!(log.record(&r, false), None, "reported once per clean");
+
+        let ok = Store::new(t.path().join("ok"));
+        assert_eq!(HistoryLog::new(&ok).record(&r, false), None);
+        assert!(t.path().join("ok/history.jsonl").exists());
     }
 
     #[test]
