@@ -274,7 +274,7 @@ mod tests {
         assert!(!c.pre_ticked);
         let why = c.tick_reason.as_deref().unwrap_or_default();
         let name = root.file_name().unwrap().to_string_lossy().to_lowercase();
-        assert!(why.starts_with("Inside a repository with no commits: "), "{why}");
+        assert!(why.starts_with("Current branch has no commits yet: "), "{why}");
         assert!(why.to_lowercase().ends_with(&format!("\\{name}")), "{why}");
     }
 

@@ -14,7 +14,7 @@ pub struct Assessment {
     pub eligible: Result<(), String>,
     pub badge: GitBadge,
     pub last_commit: Option<i64>,
-    /// Why the git state is unknown, when that's known (no commits yet).
+    /// Why the git state is unknown, when that's known (current branch has no commits yet).
     pub unknown_reason: Option<String>,
 }
 
@@ -111,7 +111,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     };
     let unknown_reason = info.no_commits.then(|| {
         let top = top.to_string_lossy().replace('/', "\\");
-        format!("Inside a repository with no commits: {top}")
+        format!("Current branch has no commits yet: {top}")
     });
     Assessment { eligible, badge: info.badge, last_commit: info.last_commit, unknown_reason }
 }

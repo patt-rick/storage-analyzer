@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,8 @@ pub enum GitBadge {
 pub struct RepoInfo {
     pub badge: GitBadge,
     pub last_commit: Option<i64>,
-    /// `HEAD` names a branch that doesn't exist yet: no commits at all.
+    /// `HEAD` names a branch with no commits yet (a new repository, an orphan
+    /// checkout, a deleted branch: other branches may have commits).
     pub no_commits: bool,
 }
 
@@ -633,7 +634,7 @@ fn repo_info_with(top: &Path, objects: impl Fn(&[PathBuf]) -> Result<(), String>
 }
 
 /// `HEAD` is a branch name (`symbolic-ref`) that doesn't resolve
-/// (`rev-parse --verify` exits 1): a repository with no commits yet.
+/// (`rev-parse --verify` exits 1): the current branch has no commits yet.
 fn head_is_unborn(top: &Path) -> bool {
     let code = |args: &[&str]| git(top, args).ok().and_then(|o| o.code);
     code(&["symbolic-ref", "--quiet", "HEAD"]) == Some(0)
@@ -647,7 +648,18 @@ fn head_is_unborn(top: &Path) -> bool {
 #[derive(Default)]
 pub struct GitCache {
     repos: Mutex<HashMap<PathBuf, RepoInfo>>,
-    objects: Mutex<HashMap<String, Result<(), String>>>,
+    objects: Mutex<HashMap<String, Arc<ObjectsCheck>>>,
+}
+
+/// One git dir's loose-object check, filled by the first thread to ask.
+type ObjectsCheck = OnceLock<Result<(), String>>;
+
+/// Cache key for a git dir: its exact path, separators unified. No case
+/// folding: Rust's folding isn't NTFS's (`k` and the Kelvin sign U+212A
+/// fold together but are distinct folders), and a shared key would reuse
+/// another dir's "no links". A dir spelled two ways is just walked twice.
+fn objects_key(dir: &Path) -> String {
+    dir.to_string_lossy().replace('/', "\\")
 }
 
 impl GitCache {
@@ -660,16 +672,12 @@ impl GitCache {
         r
     }
 
-    /// `objects_have_no_links` for one git dir, remembered by its
-    /// normalized path (separators unified, case ignored).
+    /// `objects_have_no_links` for one git dir, remembered by its exact
+    /// path (`objects_key`). One walk per dir: a second thread asking for
+    /// the same dir waits for the first one's answer.
     fn objects_checked(&self, dir: &Path) -> Result<(), String> {
-        let key = dir.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-        if let Some(r) = self.objects.lock().unwrap().get(&key) {
-            return r.clone();
-        }
-        let r = objects_have_no_links(&[dir.to_path_buf()]);
-        self.objects.lock().unwrap().insert(key, r.clone());
-        r
+        let cell = self.objects.lock().unwrap().entry(objects_key(dir)).or_default().clone();
+        cell.get_or_init(|| objects_have_no_links(&[dir.to_path_buf()])).clone()
     }
 }
 
@@ -1263,6 +1271,14 @@ mod tests {
         let r = plain_repo(&root);
         run_git(&r, &["config", "extensions.partialClone", "origin"]);
         refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn objects_key_is_the_exact_path() {
+        // `k` and the Kelvin sign fold together in Rust, not on NTFS.
+        assert_ne!(objects_key(Path::new("C:\\x\\k")), objects_key(Path::new("C:\\x\\\u{212A}")));
+        assert_ne!(objects_key(Path::new("C:\\x\\k")), objects_key(Path::new("C:\\x\\K")));
+        assert_eq!(objects_key(Path::new("C:/x/k")), objects_key(Path::new("C:\\x\\k")));
     }
 
     #[test]
