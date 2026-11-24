@@ -221,6 +221,11 @@ export function CleanView() {
   const busy = scan.scanning || cleaning !== null;
   const problems =
     summary?.results.filter((r) => r.outcome.status !== "freed" && r.outcome.status !== "dryRun") ?? [];
+  const dryRunNotes = summary?.results.filter((r) => r.outcome.status === "dryRun" && r.outcome.note) ?? [];
+  const itemLabel = (id: string) => {
+    const item = summary?.items.find((c) => c.id === id);
+    return item ? (item.kind === "cache" ? item.folder : item.path) : id;
+  };
   const shownError = error ?? scan.error;
 
   return (
@@ -277,12 +282,16 @@ export function CleanView() {
           {summary.notes.map((n) => (
             <span key={n}>{n}</span>
           ))}
+          {dryRunNotes.map((r) => (
+            <span key={r.id}>
+              {itemLabel(r.id)}: {"note" in r.outcome ? r.outcome.note : ""}
+            </span>
+          ))}
           {problems.map((r) => {
             const item = summary.items.find((c) => c.id === r.id);
-            const label = item ? (item.kind === "cache" ? item.folder : item.path) : r.id;
             return (
               <span key={r.id} title={item?.path ?? r.id}>
-                {label}: {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}
+                {itemLabel(r.id)}: {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}
               </span>
             );
           })}

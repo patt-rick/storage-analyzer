@@ -43,7 +43,8 @@ export type CleanOutcome =
   | { status: "partial"; freed: number; reason: string }
   | { status: "failed"; reason: string }
   | { status: "skipped"; reason: string }
-  | { status: "dryRun"; bytes: number };
+  /** `note`: what the size doesn't tell (a pnpm prune frees only what no project uses). */
+  | { status: "dryRun"; bytes: number; note?: string };
 
 export interface CleanItemResult {
   id: string;

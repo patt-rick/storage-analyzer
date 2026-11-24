@@ -215,6 +215,19 @@ test("problem lines name the item in visible text", async () => {
   expect(s.textContent).toContain("npm cache: skipped: npm is running");
 });
 
+test("a dry run's note is shown next to the item it is about", async () => {
+  fakeScan(
+    [cacheCand({ id: "cache:pnpm", folder: "pnpm store", size: 2000 }), cacheCand({ id: "cache:npm", size: 1000 })],
+    ["cache:pnpm", "cache:npm"],
+  );
+  const s = await runClean(true, [
+    { id: "cache:pnpm", outcome: { status: "dryRun", bytes: 2000, note: "A prune frees only what no project uses" } },
+    { id: "cache:npm", outcome: { status: "dryRun", bytes: 1000 } },
+  ]);
+  expect(s.textContent).toContain("pnpm store: A prune frees only what no project uses");
+  expect(s.textContent).not.toContain("npm cache:");
+});
+
 test("a real clean that freed nothing does not claim to be a dry run or a success", async () => {
   const s = await runClean(false, [{ id: "a", outcome: { status: "skipped", reason: "In use" } }]);
   expect(s.textContent).toContain("Nothing was freed; 1 skipped.");

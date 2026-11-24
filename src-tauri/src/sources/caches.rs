@@ -78,6 +78,8 @@ pub struct CacheSpec {
     git_inside_ok: bool,
     /// May start ticked when big.
     pre_tick: bool,
+    /// Shown with a dry run's size when the clean may free much less.
+    dry_run_note: Option<&'static str>,
 }
 
 /// Node tools (npm, pnpm, Yarn, and corepack when it is the shim): code
@@ -113,6 +115,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "pnpm",
@@ -132,6 +135,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: false,
+        dry_run_note: Some("A prune frees only what no project uses, which may be much less than this"),
     },
     CacheSpec {
         key: "yarn",
@@ -152,6 +156,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "cargo-registry-cache",
@@ -163,6 +168,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Cargo,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "cargo-registry-src",
@@ -174,6 +180,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Cargo,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "cargo-git-checkouts",
@@ -186,6 +193,7 @@ pub const CACHES: &[CacheSpec] = &[
         // Cargo's own clones; it recreates them from `git\db`.
         git_inside_ok: true,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "gradle",
@@ -197,6 +205,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Gradle,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "pip",
@@ -216,6 +225,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
     CacheSpec {
         key: "nuget",
@@ -234,6 +244,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: true,
+        dry_run_note: None,
     },
 ];
 
@@ -550,7 +561,7 @@ impl CacheSource {
             return skipped(r);
         }
         if dry_run {
-            return CleanOutcome::DryRun { bytes: m.bytes };
+            return CleanOutcome::DryRun { bytes: m.bytes, note: spec.dry_run_note.map(String::from) };
         }
         match &spec.tool {
             None => delete::delete_moved_aside(path, m.bytes),
@@ -1260,11 +1271,41 @@ mod tests {
         write(&root.join("me/.gradle/caches/a"), 10);
         let (t, calls) = tools(ALL_TOOLS);
         let src = source(&e, t, quiet());
-        assert!(matches!(src.clean(&scanned(&e, "npm"), true), CleanOutcome::DryRun { bytes } if bytes >= 50_000));
+        assert!(matches!(src.clean(&scanned(&e, "npm"), true), CleanOutcome::DryRun { bytes, .. } if bytes >= 50_000));
         assert!(matches!(src.clean(&scanned(&e, "gradle"), true), CleanOutcome::DryRun { .. }));
         assert!(calls.lock().unwrap().is_empty());
         assert!(root.join("Local/npm-cache/a.bin").exists());
         assert!(root.join("me/.gradle/caches/a").exists());
+    }
+
+    #[test]
+    fn a_pnpm_dry_run_says_the_prune_frees_less_than_the_store() {
+        // The dry run can only report the store's size; a prune frees only
+        // what no project uses. Other caches carry no such note.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local/pnpm/store/a.bin"), 50_000);
+        write(&root.join("Local/npm-cache/a.bin"), 10);
+        let (t, calls) = tools(ALL_TOOLS);
+        let src = source(&e, t, quiet());
+        match src.clean(&scanned(&e, "pnpm"), true) {
+            CleanOutcome::DryRun { bytes, note: Some(n) } => {
+                assert!(bytes >= 50_000);
+                assert!(n.contains("only what no project uses"), "{n}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(src.clean(&scanned(&e, "npm"), true), CleanOutcome::DryRun { note: None, .. }));
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(root.join("Local/pnpm/store/a.bin").exists());
+    }
+
+    #[test]
+    fn dry_run_outcomes_without_a_note_serialize_as_before() {
+        let plain = CleanOutcome::DryRun { bytes: 5, note: None };
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"status":"dryRun","bytes":5}"#);
+        let noted = CleanOutcome::DryRun { bytes: 5, note: Some("n".into()) };
+        assert_eq!(serde_json::to_string(&noted).unwrap(), r#"{"status":"dryRun","bytes":5,"note":"n"}"#);
     }
 
     #[test]

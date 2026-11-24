@@ -408,7 +408,7 @@ impl Source for ProjectSource {
             return skipped(reason);
         }
         if dry_run {
-            return CleanOutcome::DryRun { bytes: m.bytes };
+            return CleanOutcome::DryRun { bytes: m.bytes, note: None };
         }
         delete::delete_counted(path, m.bytes)
     }

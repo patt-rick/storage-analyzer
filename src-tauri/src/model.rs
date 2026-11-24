@@ -119,7 +119,12 @@ pub enum CleanOutcome {
     Partial { freed: u64, reason: String },
     Failed { reason: String },
     Skipped { reason: String },
-    DryRun { bytes: u64 },
+    /// `note`: what the size doesn't tell (a pnpm prune frees less).
+    DryRun {
+        bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
