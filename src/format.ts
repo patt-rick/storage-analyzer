@@ -21,5 +21,5 @@ export function timeAgo(then: number, now: number): string {
   if (days < 60) return `${days} day${days === 1 ? "" : "s"} ago`;
   const months = Math.floor(days / 30);
   if (months < 24) return `${months} months ago`;
-  return `${Math.floor(days / 365)} years ago`;
+  return `${Math.max(2, Math.floor(days / 365))} years ago`;
 }

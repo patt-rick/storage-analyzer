@@ -1,0 +1,59 @@
+import { render, screen } from "@testing-library/react";
+import { CandidateList } from "./CandidateList";
+import { SummaryBar } from "./SummaryBar";
+import { flatten, groupCandidates, totals } from "./grouping";
+import { cand } from "./testData";
+import { humanSize } from "../format";
+
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 800 });
+  // This version of the virtualizer reads the scroll element's client size.
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 800 });
+});
+
+test("5,000 candidates: totals are exact and only visible rows render", () => {
+  const items = Array.from({ length: 5000 }, (_, i) =>
+    cand({ id: `c${i}`, project: `C:\p${i % 50}`, size: 1_000_000, preTicked: i % 2 === 0 }),
+  );
+  const sel = new Set(items.filter((c) => c.preTicked).map((c) => c.id));
+  const t = totals(items, sel);
+  render(
+    <>
+      <SummaryBar reclaimable={t.reclaimable} selected={t.selected} count={t.count} />
+      <CandidateList
+        rows={flatten(groupCandidates(items, "project"))}
+        groupBy="project"
+        selection={sel}
+        now={0}
+        onToggle={() => {}}
+        onToggleGroup={() => {}}
+        onContextMenu={() => {}}
+      />
+    </>,
+  );
+  expect(screen.getByTestId("reclaimable").textContent).toBe(humanSize(5000 * 1_000_000));
+  expect(screen.getByTestId("selected").textContent).toBe(humanSize(2500 * 1_000_000));
+  const rendered = document.querySelectorAll("[data-row]").length;
+  expect(rendered).toBeGreaterThan(0);
+  expect(rendered).toBeLessThan(100);
+});
+
+test("ineligible rows have a disabled checkbox and show the reason", () => {
+  const items = [cand({ id: "x", eligible: false, reason: "Git tracks files in this folder" })];
+  render(
+    <CandidateList
+      rows={flatten(groupCandidates(items, "project"))}
+      groupBy="project"
+      selection={new Set()}
+      now={0}
+      onToggle={() => {}}
+      onToggleGroup={() => {}}
+      onContextMenu={() => {}}
+    />,
+  );
+  const box = screen.getByRole("checkbox", { name: "node_modules" }) as HTMLInputElement;
+  expect(box.disabled).toBe(true);
+  expect(screen.getByText("Git tracks files in this folder")).toBeTruthy();
+});
