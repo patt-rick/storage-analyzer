@@ -50,6 +50,18 @@ impl AppState {
         *b = what;
         Ok(())
     }
+
+    /// Closing the window mid-clean would end the app mid-delete; a scan
+    /// can be interrupted freely.
+    pub fn blocks_close(&self) -> bool {
+        *self.busy.lock().unwrap_or_else(|e| e.into_inner()) == Busy::Cleaning
+    }
+
+    /// The exclusions as stored right now; unreadable settings are an error.
+    fn skip_now(&self) -> Result<SkipSet, String> {
+        let s = self.settings()?;
+        Ok(SkipSet::standard(&s.path_exclusions, &s.name_exclusions))
+    }
 }
 
 /// Emits `scan-done` when dropped: the real outcome once the scan has
@@ -286,12 +298,12 @@ pub async fn clean(
         // The mode the user confirmed, or dry run if settings say so: a
         // mismatch can only make the clean safer.
         let dry = dry_run || settings.dry_run;
-        let skip = SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions);
+        // Exclusions are read again per item: one added mid-clean counts.
         // History is written per item as it finishes, so a crash mid-clean
         // still records the deletes that already happened. The lock keeps
         // lines from the 4 workers whole.
         let history_lock = Mutex::new(());
-        let results = clean::run_clean(&cands, &skip, dry, &|r| {
+        let results = clean::run_clean_live(&cands, &|| st.skip_now(), dry, &|r| {
             {
                 let _g = history_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = st.store.append_history(&[HistoryEntry {
@@ -433,6 +445,34 @@ mod tests {
                 assert!(!c.pre_ticked);
             }
         }
+    }
+
+    #[test]
+    fn item_exclusions_are_read_from_the_store_each_time() {
+        let (_t, root) = tmp();
+        let (s, st) = state_with(scan(vec![root.clone()]));
+        let p = norm(&root);
+        assert!(!st.skip_now().unwrap().skips_path(&p));
+        let settings =
+            Settings { path_exclusions: vec![root.to_string_lossy().into_owned()], ..Settings::default() };
+        st.store.save_settings(&settings).unwrap();
+        assert!(st.skip_now().unwrap().skips_path(&p));
+        // Unreadable settings: an error, never "no exclusions".
+        std::fs::remove_file(s.path().join("settings.json")).unwrap();
+        std::fs::create_dir(s.path().join("settings.json")).unwrap();
+        assert!(st.skip_now().is_err());
+    }
+
+    #[test]
+    fn closing_is_blocked_only_while_cleaning() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        assert!(!st.blocks_close());
+        st.claim(Busy::Scanning).unwrap();
+        assert!(!st.blocks_close(), "a scan can be interrupted");
+        *st.busy.lock().unwrap() = Busy::Idle;
+        st.claim(Busy::Cleaning).unwrap();
+        assert!(st.blocks_close());
     }
 
     #[test]

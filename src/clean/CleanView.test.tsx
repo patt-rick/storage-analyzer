@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
     listDrives: vi.fn(),
   },
   scan: null as null | Record<string, unknown>,
+  closeBlocked: null as null | (() => void),
 }));
 
 vi.mock("../api", () => ({
@@ -25,6 +26,10 @@ vi.mock("../api", () => ({
     onSized: () => Promise.resolve(() => {}),
     onDone: () => Promise.resolve(() => {}),
     onCleanProgress: () => Promise.resolve(() => {}),
+    onCloseBlocked: (cb: () => void) => {
+      h.closeBlocked = cb;
+      return Promise.resolve(() => {});
+    },
   },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -188,6 +193,46 @@ test("a real clean counts partly freed folders among the freed ones", async () =
 test("a real clean that freed nothing does not claim to be a dry run or a success", async () => {
   const s = await runClean(false, [{ id: "a", outcome: { status: "skipped", reason: "In use" } }]);
   expect(s.textContent).toContain("Nothing was freed; 1 skipped.");
+});
+
+test("saving settings reloads the results so new exclusions show", async () => {
+  h.api.setSettings.mockResolvedValue(undefined);
+  render(<CleanView />);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+  await waitFor(() => expect(h.scan!.reload).toHaveBeenCalled());
+});
+
+test("cancelling settings does not reload", async () => {
+  render(<CleanView />);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("button", { name: "Save" });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(h.scan!.reload).not.toHaveBeenCalled();
+});
+
+test("Never sweep this is disabled while a clean runs", async () => {
+  let finish!: (r: CleanItemResult[]) => void;
+  h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
+  render(<CleanView />);
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
+  const [box] = await screen.findAllByRole("checkbox", { name: "node_modules" });
+  fireEvent.contextMenu(box.parentElement!);
+  const item = screen.getByRole("menuitem", { name: "Never sweep this" }) as HTMLButtonElement;
+  expect(item.disabled).toBe(true);
+  fireEvent.click(item);
+  expect(h.api.setSettings).not.toHaveBeenCalled();
+  await act(async () => finish([]));
+});
+
+test("closing mid-clean explains why the window stays open", async () => {
+  render(<CleanView />);
+  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
+  act(() => h.closeBlocked!());
+  expect((await screen.findByRole("alert")).textContent).toContain("Cleaning — wait for it to finish");
 });
 
 test("confirming twice cleans once", async () => {

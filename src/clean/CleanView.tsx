@@ -69,6 +69,14 @@ export function CleanView() {
     void api.getSettings().then(setSettings, (e) => setError(String(e)));
   }, []);
 
+  // The backend keeps the window open while a clean runs; say why.
+  useEffect(() => {
+    const off = events.onCloseBlocked(() =>
+      setError("Cleaning — wait for it to finish before closing Sweep."),
+    );
+    return () => void off.then((f) => f());
+  }, []);
+
   const now = Math.floor(Date.now() / 1000);
   const cands = scan.result?.candidates ?? [];
   const rows = useMemo(() => flatten(groupCandidates(cands, groupBy)), [cands, groupBy]);
@@ -224,9 +232,13 @@ export function CleanView() {
       )}
       {showSettings && (
         <SettingsPanel
+          busy={cleaning !== null}
           onClose={(saved) => {
             setShowSettings(false);
-            if (saved) setSettings(saved);
+            if (!saved) return;
+            setSettings(saved);
+            // New exclusions apply to the rows on screen right away.
+            void scan.reload().catch((e) => setError(String(e)));
           }}
         />
       )}
@@ -237,7 +249,10 @@ export function CleanView() {
             setMenu(null);
             void api.reveal(c.path).catch((e) => setError(String(e)));
           }}
-          onNever={(c) => void neverSweep(c)}
+          neverDisabled={cleaning !== null}
+          onNever={(c) => {
+            if (cleaning === null) void neverSweep(c);
+          }}
           onClose={closeMenu}
         />
       )}

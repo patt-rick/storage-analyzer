@@ -87,4 +87,6 @@ export const events = {
   onSized: on<CandidateSized>("candidate-sized"),
   onDone: on<ScanDone>("scan-done"),
   onCleanProgress: on<CleanItemResult>("clean-progress"),
+  /** The window refused to close because a clean is running. */
+  onCloseBlocked: on<null>("close-blocked"),
 };

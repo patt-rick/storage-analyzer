@@ -10,7 +10,14 @@ const lines = (t: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) => void }) {
+export function SettingsPanel({
+  onClose,
+  busy = false,
+}: {
+  onClose: (saved: Settings | null) => void;
+  /** A clean is running: saving now would change exclusions mid-clean. */
+  busy?: boolean;
+}) {
   const [s, setS] = useState<Settings | null>(null);
   const [names, setNames] = useState("");
   const [paths, setPaths] = useState("");
@@ -57,7 +64,7 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
   }
 
   async function save() {
-    if (!s) return;
+    if (!s || busy) return;
     const next: Settings = { ...s, nameExclusions: lines(names), pathExclusions: lines(paths) };
     try {
       await api.setSettings(next);
@@ -111,7 +118,7 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
         </label>
         <div className="modal-actions">
           <button onClick={() => onClose(null)}>Cancel</button>
-          <button className="primary" onClick={() => void save()}>
+          <button className="primary" disabled={busy} onClick={() => void save()}>
             Save
           </button>
         </div>

@@ -7,10 +7,12 @@ interface Props {
   y: number;
   onReveal: (c: Candidate) => void;
   onNever: (c: Candidate) => void;
+  /** "Never sweep this" can't be used (a clean is running). */
+  neverDisabled?: boolean;
   onClose: () => void;
 }
 
-export function ContextMenu({ c, x, y, onReveal, onNever, onClose }: Props) {
+export function ContextMenu({ c, x, y, onReveal, onNever, neverDisabled, onClose }: Props) {
   useEffect(() => {
     const close = () => onClose();
     window.addEventListener("click", close);
@@ -25,7 +27,7 @@ export function ContextMenu({ c, x, y, onReveal, onNever, onClose }: Props) {
       <button role="menuitem" onClick={() => onReveal(c)}>
         Reveal in Explorer
       </button>
-      <button role="menuitem" onClick={() => onNever(c)}>
+      <button role="menuitem" disabled={neverDisabled} onClick={() => onNever(c)}>
         Never sweep this
       </button>
     </div>

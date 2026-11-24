@@ -15,21 +15,47 @@ use crate::safety;
 use crate::size::{self, Measured, Seen};
 use crate::sources::project::SkipSet;
 
-/// Re-checks and deletes each candidate, up to 4 at once. Each item's bytes
-/// are measured on their own (a fresh `Seen` per item), so a file hard-linked
-/// into two ticked items counts in both: summed totals may overstate.
+/// `run_clean_live` with fixed exclusions.
+#[cfg(test)]
 pub fn run_clean(
     cands: &[Candidate],
     skip: &SkipSet,
     dry_run: bool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
 ) -> Vec<CleanItemResult> {
+    run_each(cands, on_item, &|c, git| clean_one(c, skip, git, dry_run))
+}
+
+/// Re-checks and deletes each candidate, up to 4 at once. Each item's bytes
+/// are measured on their own (a fresh `Seen` per item), so a file hard-linked
+/// into two ticked items counts in both: summed totals may overstate.
+///
+/// The exclusions are fetched again right before each item (`skip_now`), so
+/// one added while the clean runs ("Never sweep this") still protects the
+/// items not yet started. An `Err` skips the item.
+pub fn run_clean_live(
+    cands: &[Candidate],
+    skip_now: &(dyn Fn() -> Result<SkipSet, String> + Sync),
+    dry_run: bool,
+    on_item: &(dyn Fn(&CleanItemResult) + Sync),
+) -> Vec<CleanItemResult> {
+    run_each(cands, on_item, &|c, git| match skip_now() {
+        Ok(skip) => clean_one(c, &skip, git, dry_run),
+        Err(reason) => CleanOutcome::Skipped { reason },
+    })
+}
+
+fn run_each(
+    cands: &[Candidate],
+    on_item: &(dyn Fn(&CleanItemResult) + Sync),
+    one: &(dyn Fn(&Candidate, &GitCache) -> CleanOutcome + Sync),
+) -> Vec<CleanItemResult> {
     let git = GitCache::default();
     let work = || {
         cands
             .par_iter()
             .map(|c| {
-                let r = CleanItemResult { id: c.id.clone(), outcome: clean_one(c, skip, &git, dry_run) };
+                let r = CleanItemResult { id: c.id.clone(), outcome: one(c, &git) };
                 on_item(&r);
                 r
             })
@@ -163,6 +189,38 @@ mod tests {
         let r = run_clean(&c, &none(), false, &|_| {});
         assert!(matches!(r[0].outcome, CleanOutcome::Freed { bytes } if bytes >= 50_000));
         assert!(!p.join("node_modules").exists());
+    }
+
+    #[test]
+    fn exclusion_added_mid_clean_is_honoured() {
+        // "Never sweep this" during a clean: the exclusions are read again
+        // for every item, not only when the clean started.
+        let (_t, root) = tmp();
+        let p = project(&root);
+        let c = scan(&root);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let now = || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(SkipSet::new(vec![p.clone()], &[], None))
+        };
+        let r = run_clean_live(&c, &now, false, &|_| {});
+        assert!(matches!(r[0].outcome, CleanOutcome::Skipped { .. }), "{:?}", r[0].outcome);
+        assert!(p.join("node_modules/a.bin").exists());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn unreadable_exclusions_skip_the_item() {
+        let (_t, root) = tmp();
+        let p = project(&root);
+        let c = scan(&root);
+        let r = run_clean_live(&c, &|| Err("Couldn't read settings, try again".into()), false, &|_| {});
+        assert!(
+            matches!(&r[0].outcome, CleanOutcome::Skipped { reason } if reason.contains("settings")),
+            "{:?}",
+            r[0].outcome
+        );
+        assert!(p.join("node_modules/a.bin").exists());
     }
 
     #[test]

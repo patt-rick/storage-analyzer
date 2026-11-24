@@ -33,20 +33,29 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Trimmed, blank entries dropped; every root must be an absolute path
-    /// (`C:\code`, `\srv\share`), never relative to the working folder.
+    /// Trimmed, blank entries dropped; every root and path exclusion must be
+    /// an absolute path (`C:\code`, `\\srv\share`), never relative to the
+    /// working folder.
     pub fn cleaned(self) -> Result<Settings, String> {
         let tidy = |v: Vec<String>| -> Vec<String> {
             v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from).collect()
         };
+        let full = |v: &[String]| -> Result<(), String> {
+            match v.iter().find(|r| !Path::new(r).is_absolute()) {
+                Some(bad) => Err(format!("Not a full folder path: {bad}")),
+                None => Ok(()),
+            }
+        };
         let roots = tidy(self.roots);
-        if let Some(bad) = roots.iter().find(|r| !Path::new(r).is_absolute()) {
-            return Err(format!("Not a full folder path: {bad}"));
-        }
+        full(&roots)?;
+        // A relative exclusion would protect a folder under the working
+        // folder, not the one the user meant.
+        let path_exclusions = tidy(self.path_exclusions);
+        full(&path_exclusions)?;
         Ok(Settings {
             roots,
             name_exclusions: tidy(self.name_exclusions),
-            path_exclusions: tidy(self.path_exclusions),
+            path_exclusions,
             ..self
         })
     }
@@ -277,6 +286,21 @@ mod tests {
             let v = Settings { roots: vec![bad.into()], ..Settings::default() };
             assert!(v.cleaned().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn relative_path_exclusions_are_rejected() {
+        // `keep` would be judged against the working folder, not where the
+        // user meant: refuse it like a relative root.
+        for bad in ["keep", r"\keep", "C:keep", r"..\x"] {
+            let v = Settings { path_exclusions: vec![bad.into()], ..Settings::default() };
+            assert!(v.cleaned().is_err(), "{bad:?}");
+        }
+        let ok = Settings {
+            path_exclusions: vec![r"D:\keep".into(), r"\\srv\share\x".into()],
+            ..Settings::default()
+        };
+        assert!(ok.cleaned().is_ok());
     }
 
     #[test]

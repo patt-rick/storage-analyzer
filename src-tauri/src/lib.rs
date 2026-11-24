@@ -23,6 +23,8 @@ mod testutil;
 
 use std::sync::Arc;
 
+use tauri::{Emitter, Manager};
+
 use clean_cmds::AppState;
 use commands::SharedScan;
 use store::Store;
@@ -38,6 +40,15 @@ pub fn run() {
             store.remove_stale_temp_files();
             store
         })))
+        // Closing mid-clean would stop deletes half-way: refuse and tell the UI.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Arc<AppState>>().blocks_close() {
+                    api.prevent_close();
+                    let _ = window.emit("close-blocked", ());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // Explore (UI hidden until build step 7)
             commands::scan,

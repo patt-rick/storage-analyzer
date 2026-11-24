@@ -36,6 +36,21 @@ test("unreadable settings: no editable defaults, no Save, until a retry loads th
   );
 });
 
+test("Save is disabled while Sweep is busy", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+  });
+  render(<SettingsPanel onClose={vi.fn()} busy />);
+  const save = (await screen.findByRole("button", { name: "Save" })) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.click(save);
+  expect(h.api.setSettings).not.toHaveBeenCalled();
+});
+
 test("focus is trapped in the settings panel and the page behind is inert", async () => {
   h.api.getSettings.mockResolvedValueOnce({
     roots: [],
