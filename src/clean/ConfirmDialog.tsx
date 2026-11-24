@@ -2,7 +2,7 @@ import { useId } from "react";
 import { createPortal } from "react-dom";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
-import { groupCandidates, noun } from "./grouping";
+import { CACHE_KEY, groupCandidates, noun } from "./grouping";
 import { useModal } from "./useModal";
 
 interface Props {
@@ -12,18 +12,24 @@ interface Props {
   onCancel: () => void;
 }
 
+/** Caches Sweep deletes itself (no tool cleans them): Cargo's and Gradle's. */
+const deletedByHand = (c: Candidate) => c.id.startsWith("cache:cargo-") || c.id === "cache:gradle";
+
 export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const headingId = useId();
   const mainId = useId();
-  const cacheId = useId();
+  const toolId = useId();
+  const handId = useId();
   const pnpmId = useId();
   const total = items.reduce((s, c) => s + (c.size ?? 0), 0);
   const unmeasured = items.filter((c) => c.size == null).length;
   const kinds = groupCandidates(items, "kind");
   const n = items.length;
-  const hasCache = !dryRun && items.some((c) => c.kind === "cache");
-  const hasPnpm = !dryRun && items.some((c) => c.id === "cache:pnpm");
-  const described = [mainId, hasCache && cacheId, hasPnpm && pnpmId].filter(Boolean).join(" ");
+  const caches = items.filter((c) => c.kind === "cache").sort((a, b) => (b.size ?? -1) - (a.size ?? -1));
+  const hasTool = !dryRun && caches.some((c) => !deletedByHand(c));
+  const hasByHand = !dryRun && caches.some(deletedByHand);
+  const hasPnpm = !dryRun && caches.some((c) => c.id === "cache:pnpm");
+  const described = [mainId, hasTool && toolId, hasByHand && handId, hasPnpm && pnpmId].filter(Boolean).join(" ");
 
   const modalRef = useModal(onCancel);
 
@@ -40,12 +46,13 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
             ? "will be checked; nothing will be deleted."
             : "will be permanently deleted. They can be rebuilt, but not restored."}
         </p>
-        {hasCache && (
-          <p id={cacheId}>
+        {hasTool && (
+          <p id={toolId}>
             Caches are cleaned with their own tool (npm, pnpm, yarn, pip, dotnet). If the tool isn't installed, the
-            folder is deleted instead (never the pnpm store). Cargo and Gradle caches are deleted.
+            folder is deleted instead (never the pnpm store).
           </p>
         )}
+        {hasByHand && <p id={handId}>Cargo and Gradle caches are deleted.</p>}
         {hasPnpm && (
           <p id={pnpmId}>
             pnpm's store is only pruned: it frees what no project uses, which may be much less than its size.
@@ -53,7 +60,16 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
         )}
         <ul>
           {kinds.map((g) => (
-            <li key={g.key}>{`${g.label}: ${g.candidates.length} · ${humanSize(g.total)}`}</li>
+            <li key={g.key}>
+              <span>{`${g.label}: ${g.candidates.length} · ${humanSize(g.total)}`}</span>
+              {g.key === CACHE_KEY && (
+                <ul>
+                  {caches.map((c) => (
+                    <li key={c.id}>{`${c.folder} · ${c.size == null ? "not yet measured" : humanSize(c.size)}`}</li>
+                  ))}
+                </ul>
+              )}
+            </li>
           ))}
         </ul>
         <div className="modal-actions">

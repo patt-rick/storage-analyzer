@@ -15,11 +15,13 @@ export type Row = { type: "group"; group: Group } | { type: "item"; candidate: C
 const bySizeDesc = (a: Candidate, b: Candidate) => (b.size ?? 0) - (a.size ?? 0);
 
 export const CACHE_GROUP = "Global caches";
+/** The caches group's key in the kind view (":" can't occur in a folder name). */
+export const CACHE_KEY = ":caches";
 
 /** Group key and label. Caches form one group in both views (":" can't occur in a folder name). */
 function groupOf(c: Candidate, by: GroupBy): { key: string; label: string } {
   if (by === "project") return { key: c.project, label: c.project };
-  if (c.kind === "cache") return { key: ":caches", label: CACHE_GROUP };
+  if (c.kind === "cache") return { key: CACHE_KEY, label: CACHE_GROUP };
   const k = c.folder.toLowerCase();
   return { key: k, label: k };
 }

@@ -137,7 +137,51 @@ test("no cache sentence when only project folders are selected", () => {
 test("the cache sentence spells out the fallback", () => {
   render(<ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.getByText(/If the tool isn't installed, the folder is deleted instead \(never the pnpm store\)/)).toBeTruthy();
+});
+
+const gradle = cacheCand({ id: "cache:gradle", folder: "Gradle caches", size: 3_000_000_000 });
+const cargo = cacheCand({ id: "cache:cargo-registry-src", folder: "Cargo registry sources", size: 2_000_000 });
+const npm = cacheCand({ id: "cache:npm", folder: "npm cache", size: 1_000_000 });
+
+test("each selected cache is named with its size under the caches line", () => {
+  render(<ConfirmDialog items={[...items, npm, gradle]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(`Global caches: 2 · ${humanSize(3_001_000_000)}`)).toBeTruthy();
+  const named = screen.getAllByRole("listitem").map((li) => li.textContent);
+  expect(named).toContain(`Gradle caches · ${humanSize(3_000_000_000)}`);
+  expect(named).toContain(`npm cache · ${humanSize(1_000_000)}`);
+  expect(named.indexOf(`Gradle caches · ${humanSize(3_000_000_000)}`)).toBeLessThan(
+    named.indexOf(`npm cache · ${humanSize(1_000_000)}`),
+  );
+});
+
+test("an unmeasured cache is named as not yet measured", () => {
+  render(<ConfirmDialog items={[{ ...npm, size: null }]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText("npm cache · not yet measured")).toBeTruthy();
+});
+
+test("the caches are named on a dry run too", () => {
+  render(<ConfirmDialog items={[gradle]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(`Gradle caches · ${humanSize(3_000_000_000)}`)).toBeTruthy();
+});
+
+test("only Cargo or Gradle caches: they are deleted, no tool sentence", () => {
+  render(<ConfirmDialog items={[cargo, gradle]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.getByText(/Cargo and Gradle caches are deleted/)).toBeTruthy();
+  expect(screen.queryByText(/own tool/)).toBeNull();
+});
+
+test("only tool-cleaned caches: no Cargo and Gradle sentence", () => {
+  render(<ConfirmDialog items={[npm]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/own tool/)).toBeTruthy();
+  expect(screen.queryByText(/Cargo and Gradle/)).toBeNull();
+});
+
+test("both kinds of cache: both sentences, and both describe the dialog", () => {
+  render(<ConfirmDialog items={[npm, gradle]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  const ids = (screen.getByRole("dialog").getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+  const text = ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+  expect(text).toContain("own tool");
+  expect(text).toContain("Cargo and Gradle caches are deleted");
 });
 
 test("a pnpm store says it is only pruned", () => {
