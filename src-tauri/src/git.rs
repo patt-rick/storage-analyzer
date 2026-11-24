@@ -27,7 +27,9 @@ pub struct RepoInfo {
 const TIMEOUT: Duration = Duration::from_secs(60);
 const ENV: &[(&str, &str)] = &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")];
 /// Inherited variables that would point git at a different repo than the
-/// folder's own: always removed.
+/// folder's own, change how pathspecs match (`GIT_LITERAL_PATHSPECS=1` makes
+/// `:(icase)dist` match nothing, so tracked files look untracked), or inject
+/// config: always removed.
 const REMOVE_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -36,6 +38,12 @@ const REMOVE_ENV: &[&str] = &[
     "GIT_COMMON_DIR",
     "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
 ];
 
 fn git(cwd: &Path, args: &[&str]) -> Result<Output, ProcError> {
@@ -46,9 +54,13 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).trim().to_string()
 }
 
-/// Is there a `.git` (folder or file) at `dir` or above?
+/// Is there a `.git` (folder or file) at `dir` or above? Only "not found"
+/// counts as absent; any other error (access denied...) counts as present.
 pub fn has_git_marker(dir: &Path) -> bool {
-    dir.ancestors().any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
+    dir.ancestors().any(|a| match std::fs::symlink_metadata(a.join(".git")) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    })
 }
 
 /// The innermost repository containing `dir`. `Ok(None)` = not in a repo.
@@ -196,6 +208,25 @@ mod tests {
         let (_t, root) = tmp();
         fs::write(root.join(".git"), "garbage").unwrap();
         assert!(toplevel(&root).is_err());
+    }
+
+    #[test]
+    fn inherited_literal_pathspecs_cannot_hide_tracked_files() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("dist/a"), 10);
+        commit_all(&r);
+        // Only this test sets this variable; restore whatever was there.
+        const K: &str = "GIT_LITERAL_PATHSPECS";
+        let prev = std::env::var_os(K);
+        std::env::set_var(K, "1");
+        let got = tracks_anything(&r, "dist");
+        match prev {
+            Some(v) => std::env::set_var(K, v),
+            None => std::env::remove_var(K),
+        }
+        assert_eq!(got, Ok(true));
     }
 
     #[test]
