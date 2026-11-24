@@ -305,11 +305,18 @@ pub fn spec_for_id(id: &str) -> Option<&'static CacheSpec> {
 }
 
 fn is_cargo(name: &str) -> bool {
-    name == "cargo.exe" || name == "rustc.exe" || name.starts_with("cargo-")
+    ["cargo.exe", "rustc.exe", "rust-analyzer.exe", "rustdoc.exe", "clippy-driver.exe"].contains(&name)
+        || name.starts_with("cargo-")
 }
 
 fn is_java(name: &str) -> bool {
     name == "java.exe" || name == "javaw.exe"
+}
+
+/// A Java command line that is a Gradle daemon or the Kotlin compile daemon
+/// Gradle starts (it reads the Gradle caches too).
+fn is_gradle_daemon(cmd: &str) -> bool {
+    cmd.contains("org.gradle.") || cmd.contains("org.jetbrains.kotlin.daemon")
 }
 
 /// Why `busy` rules out touching the cache now. Fails closed: an unreadable
@@ -327,7 +334,7 @@ fn busy_reason(busy: Busy, procs: &Result<Vec<ProcInfo>, String>) -> Option<&'st
         Busy::Cargo => list.iter().any(|p| is_cargo(&p.name)).then_some("Cargo or rustc is running"),
         Busy::Gradle => list
             .iter()
-            .any(|p| is_java(&p.name) && p.cmd.as_deref().is_none_or(|c| c.contains("org.gradle.")))
+            .any(|p| is_java(&p.name) && p.cmd.as_deref().is_none_or(is_gradle_daemon))
             .then_some("A Gradle daemon is running"),
     }
 }
@@ -509,6 +516,9 @@ impl Source for CacheSource {
 impl CacheSource {
     fn clean_cache(&self, c: &Candidate, dry_run: bool) -> CleanOutcome {
         let skipped = |r: &str| CleanOutcome::Skipped { reason: r.to_string() };
+        if !c.eligible {
+            return skipped("Not eligible");
+        }
         let Some(spec) = spec_for_id(&c.id) else {
             return skipped("Not a known cache");
         };
@@ -516,7 +526,9 @@ impl CacheSource {
         let Some(expected) = location(spec, &self.env) else {
             return skipped("Cache location is no longer set");
         };
-        if c.path.to_lowercase() != expected.to_string_lossy().to_lowercase() {
+        // ASCII case only: Unicode folding (`to_lowercase`) would match names
+        // NTFS keeps apart (the Kelvin sign and `k`).
+        if !Path::new(&c.path).as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
             return skipped("Cache location changed since the scan");
         }
         let path = expected.as_path();
@@ -551,6 +563,11 @@ impl CacheSource {
     fn run_tool(&self, spec: &CacheSpec, t: &Tool, path: &Path, canonical: &str, before: u64) -> CleanOutcome {
         let not_installed = || {
             if spec.fallback_delete {
+                // The tool lookup (and a failed start) took time: re-check
+                // for a swapped-in link right before deleting by hand.
+                if let Err(r) = safety::still_same_folder(path, canonical) {
+                    return CleanOutcome::Skipped { reason: r.into() };
+                }
                 delete::delete_moved_aside(path, before)
             } else {
                 CleanOutcome::Skipped {
@@ -623,12 +640,17 @@ impl CacheSource {
         };
         // The tool resolved the path by name for its whole run (Decision 22's
         // accepted window): say so if the folder was swapped meanwhile. A
-        // folder the tool removed itself is fine.
-        match safety::still_same_folder(path, canonical) {
-            Err(r) if r != "No longer exists" => CleanOutcome::Failed {
+        // folder the tool removed itself is fine, unless a link now sits
+        // above it (the path may be missing only because of the link).
+        let check = match safety::still_same_folder(path, canonical) {
+            Err("No longer exists") => path.parent().map_or(Ok(()), safety::no_links_on_path),
+            other => other,
+        };
+        match check {
+            Err(r) => CleanOutcome::Failed {
                 reason: format!("{r} while {} ran; check {}", t.program, path.display()),
             },
-            _ => outcome,
+            Ok(()) => outcome,
         }
     }
 }
@@ -756,7 +778,7 @@ mod tests {
         let none = ok(vec![p("explorer.exe", Some("explorer"))]);
         assert_eq!(busy_reason(Busy::Cargo, &none), None);
         assert_eq!(busy_reason(Busy::Gradle, &none), None);
-        for cargo in ["cargo.exe", "rustc.exe", "cargo-watch.exe"] {
+        for cargo in ["cargo.exe", "rustc.exe", "cargo-watch.exe", "rust-analyzer.exe", "rustdoc.exe", "clippy-driver.exe"] {
             assert_eq!(busy_reason(Busy::Cargo, &ok(vec![p(cargo, None)])), Some("Cargo or rustc is running"));
         }
         assert_eq!(busy_reason(Busy::Gradle, &ok(vec![p("cargo.exe", None)])), None);
@@ -764,6 +786,12 @@ mod tests {
         assert_eq!(busy_reason(Busy::Gradle, &daemon), Some("A Gradle daemon is running"));
         assert_eq!(busy_reason(Busy::Gradle, &ok(vec![p("java.exe", None)])), Some("A Gradle daemon is running"), "unreadable java counts");
         assert_eq!(busy_reason(Busy::Gradle, &ok(vec![p("javaw.exe", Some("javaw -jar app.jar"))])), None);
+        for java in ["java.exe", "javaw.exe"] {
+            let kotlin = ok(vec![p(java, Some("java -cp k.jar org.jetbrains.kotlin.daemon.KotlinCompileDaemon"))]);
+            assert_eq!(busy_reason(Busy::Gradle, &kotlin), Some("A Gradle daemon is running"), "{java}");
+        }
+        let kotlin_cmd = ok(vec![p("kotlinc.exe", Some("kotlinc org.jetbrains.kotlin.daemon"))]);
+        assert_eq!(busy_reason(Busy::Gradle, &kotlin_cmd), None, "only a Java process counts");
         let unknown: Result<Vec<ProcInfo>, String> = Err("no".into());
         assert_eq!(busy_reason(Busy::Cargo, &unknown), Some("Can't check which programs are running"));
         assert_eq!(busy_reason(Busy::Gradle, &unknown), Some("Can't check which programs are running"));
@@ -1360,6 +1388,81 @@ mod tests {
         let out = source(&e, t, quiet()).clean(&c, false);
         assert!(matches!(&out, CleanOutcome::Failed { reason } if reason.contains("while npm ran")), "{out:?}");
         assert!(root.join("precious").join("keep.txt").exists());
+    }
+
+    #[test]
+    fn a_folder_gone_behind_a_swapped_in_parent_link_is_reported() {
+        // The tool ran, and the cache path no longer exists because its
+        // parent became a link: never reported as freed.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local").join("npm-cache").join("a.bin"), 10);
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        let c = scanned(&e, "npm");
+        let (local, old, elsewhere) = (root.join("Local"), root.join("Local-old"), root.join("elsewhere"));
+        let (t, _) = tools_running(&["npm"], move |_| {
+            fs::rename(&local, &old).unwrap();
+            junction(&local, &elsewhere);
+            Ok(exit(0, ""))
+        });
+        let out = source(&e, t, quiet()).clean(&c, false);
+        let at = root.join("Local").join("npm-cache");
+        assert_eq!(
+            out,
+            CleanOutcome::Failed { reason: format!("Inside a link or cloud folder while npm ran; check {}", at.display()) }
+        );
+        assert!(root.join("Local-old").join("npm-cache").join("a.bin").exists());
+    }
+
+    #[test]
+    fn the_fallback_delete_rechecks_the_folder_first() {
+        // Yarn vanished while starting; meanwhile the parent became a link to
+        // a look-alike: the fallback must not move anything.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local").join("Yarn").join("Cache").join("a.bin"), 10);
+        write(&root.join("elsewhere").join("Yarn").join("Cache").join("keep.bin"), 10);
+        let c = scanned(&e, "yarn");
+        let (local, old, elsewhere) = (root.join("Local"), root.join("Local-old"), root.join("elsewhere"));
+        let (t, _) = tools_running(ALL_TOOLS, move |_| {
+            fs::rename(&local, &old).unwrap();
+            junction(&local, &elsewhere);
+            Err(ProcError::NotFound)
+        });
+        let out = source(&e, t, quiet()).clean(&c, false);
+        assert_eq!(out, CleanOutcome::Skipped { reason: "Moved or replaced since the scan".into() });
+        assert!(root.join("elsewhere").join("Yarn").join("Cache").join("keep.bin").exists());
+        assert!(root.join("Local-old").join("Yarn").join("Cache").join("a.bin").exists());
+    }
+
+    #[test]
+    fn the_location_must_match_exactly_but_for_ascii_case() {
+        // `to_lowercase` would fold the Kelvin sign into `k`; NTFS keeps them
+        // apart, so they are different folders.
+        let (_t, root) = tmp();
+        let e = CacheEnv { local_app_data: Some(root.join("Kit")), ..temp_env(&root) };
+        write(&root.join("Kit").join("npm-cache").join("a.bin"), 10);
+        let c = scanned(&e, "npm");
+        let src = source(&e, tools(ALL_TOOLS).0, quiet());
+        let mut kelvin = c.clone();
+        kelvin.path = root.join("\u{212A}it").join("npm-cache").to_string_lossy().into_owned();
+        assert_eq!(src.clean(&kelvin, true), CleanOutcome::Skipped { reason: "Cache location changed since the scan".into() });
+        let mut upper = c.clone();
+        upper.path = root.join("KIT").join("NPM-CACHE").to_string_lossy().into_owned();
+        assert!(matches!(src.clean(&upper, true), CleanOutcome::DryRun { .. }), "ASCII case still matches");
+    }
+
+    #[test]
+    fn a_row_that_is_not_eligible_is_never_cleaned() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local").join("npm-cache").join("a.bin"), 10);
+        let mut c = scanned(&e, "npm");
+        c.eligible = false;
+        let (t, calls) = tools(ALL_TOOLS);
+        assert_eq!(source(&e, t, quiet()).clean(&c, false), CleanOutcome::Skipped { reason: "Not eligible".into() });
+        assert!(calls.lock().unwrap().is_empty());
+        assert!(root.join("Local").join("npm-cache").join("a.bin").exists());
     }
 
     #[test]

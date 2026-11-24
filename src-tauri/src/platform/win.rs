@@ -154,6 +154,31 @@ pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
     Ok((info.dwVolumeSerialNumber, out))
 }
 
+/// Rename `from` to `to` in one step (`MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING` or `MOVEFILE_COPY_ALLOWED`): fails if anything
+/// exists at `to`, and never copies across volumes.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    let wide = |p: &Path| -> Vec<u16> {
+        if p.is_absolute() {
+            verbatim(p)
+        } else {
+            p.as_os_str().encode_wide().chain(Some(0)).collect()
+        }
+    };
+    let (f, t) = (wide(from), wide(to));
+    unsafe { MoveFileExW(PCWSTR(f.as_ptr()), PCWSTR(t.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(|e| {
+        // A Win32 error comes back as HRESULT 0x8007xxxx: keep its code so
+        // `io::Error::kind` still names it (NotFound, ...).
+        let h = e.code().0 as u32;
+        if h & 0xFFFF_0000 == 0x8007_0000 {
+            io::Error::from_raw_os_error((h & 0xFFFF) as i32)
+        } else {
+            io::Error::other(e)
+        }
+    })
+}
+
 /// The system Windows folder (`C:\Windows`), from the OS rather than the
 /// user-settable `SystemRoot` variable. `GetSystemWindowsDirectoryW`, not
 /// `GetWindowsDirectoryW`: on a terminal server the latter can be a

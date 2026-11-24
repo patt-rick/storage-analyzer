@@ -165,13 +165,24 @@ where
     wait_output(cmd, timeout, AfterExit::CompleteOutput)
 }
 
-fn wait_output(mut cmd: Command, timeout: Duration, after_exit: AfterExit) -> Result<Output, ProcError> {
+fn wait_output(cmd: Command, timeout: Duration, after_exit: AfterExit) -> Result<Output, ProcError> {
+    wait_output_with(cmd, timeout, after_exit, Job::adopt)
+}
+
+/// `wait_output` with the job creation passed in (`adopt`), so a test can
+/// stand in for a job that couldn't be created.
+fn wait_output_with(
+    mut cmd: Command,
+    timeout: Duration,
+    after_exit: AfterExit,
+    adopt: fn(&std::process::Child) -> Option<Job>,
+) -> Result<Output, ProcError> {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ProcError::NotFound),
         Err(e) => return Err(ProcError::Io(e)),
     };
-    let job = Job::adopt(&child);
+    let job = adopt(&child);
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -218,6 +229,11 @@ fn wait_output(mut cmd: Command, timeout: Duration, after_exit: AfterExit) -> Re
         }
         if after_exit == AfterExit::CompleteOutput {
             return Err(ProcError::TimedOut);
+        }
+        // Without a job the grandchildren can't be ended: something the tool
+        // started may still be changing the folder, so its status can't stand.
+        if job.is_none() {
+            return Err(ProcError::Io(io::Error::other("a helper it started is still running")));
         }
         // The tool itself finished: its status stands. Collect what the
         // ended grandchildren leave in the pipes, briefly.
@@ -594,6 +610,18 @@ mod tests {
         );
         assert!(matches!(r, Err(ProcError::TimedOut)));
         assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_tool_whose_grandchild_outlives_it_without_a_job_is_an_error() {
+        // No job: the grandchild holding the pipes can't be ended, so the
+        // helper is still running and the tool's status can't be trusted.
+        let (_t, root) = tmp();
+        let shim = root.join("shim.cmd");
+        fs::write(&shim, "@start /b ping -n 8 127.0.0.1\r\n@exit /b 0\r\n").unwrap();
+        let cmd = command(shim.as_os_str(), NO_ARGS, Some(&root), &[], &[]);
+        let r = wait_output_with(cmd, Duration::from_secs(60), AfterExit::StatusOnly, |_| None);
+        assert!(matches!(&r, Err(ProcError::Io(e)) if e.to_string().contains("still running")), "{:?}", r.as_ref().map(|o| o.code));
     }
 
     #[test]

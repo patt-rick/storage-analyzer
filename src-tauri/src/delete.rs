@@ -74,10 +74,16 @@ fn move_aside_error(e: &io::Error) -> String {
     }
 }
 
+/// Rename `from` to `to` in one step; never replaces anything already at
+/// `to` (`std::fs::rename` replaces a file there).
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    platform::rename_no_replace(from, to)
+}
+
 /// Move `aside` back to `path` after a check failed, and skip with `why`.
 /// If it can't go back, the reason says where it now is.
 fn put_back(aside: &Path, path: &Path, why: &str) -> CleanOutcome {
-    match fs::rename(aside, path) {
+    match rename_no_replace(aside, path) {
         Ok(()) => CleanOutcome::Skipped { reason: why.into() },
         Err(e) => CleanOutcome::Skipped {
             reason: format!("{why}; couldn't move it back ({e}), it is now at {}", aside.display()),
@@ -98,7 +104,7 @@ pub fn delete_moved_aside(path: &Path, before: u64) -> CleanOutcome {
     let Some(aside) = aside_path(parent, name, stamp, &ASIDE) else {
         return CleanOutcome::Skipped { reason: "Couldn't find a free name to move it aside".into() };
     };
-    if let Err(e) = fs::rename(path, &aside) {
+    if let Err(e) = rename_no_replace(path, &aside) {
         return CleanOutcome::Skipped { reason: move_aside_error(&e) };
     }
     // The rename moved whatever sat at `path`. A link swapped in after the
@@ -283,11 +289,55 @@ mod tests {
         // The aside name would exceed the 255-character name limit.
         let long = root.join("a".repeat(250));
         write(&long.join("x.bin"), 10);
+        // `aside_path` can't read any candidate name (OS error 123), so every
+        // name counts as taken: the folder is never moved.
         let out = delete_moved_aside(&long, 10);
+        assert_eq!(out, CleanOutcome::Skipped { reason: "Couldn't find a free name to move it aside".into() });
+        assert!(long.join("x.bin").exists());
+    }
+
+    #[test]
+    fn move_aside_errors_are_named_exactly() {
+        let e = |code: i32| io::Error::from_raw_os_error(code);
+        assert_eq!(move_aside_error(&e(2)), "No longer exists");
+        assert_eq!(move_aside_error(&e(3)), "No longer exists");
+        for code in [5, 32, 33] {
+            assert_eq!(
+                move_aside_error(&e(code)),
+                format!("In use; close the program using it and try again ({})", e(code))
+            );
+        }
+        assert_eq!(move_aside_error(&e(123)), format!("Couldn't move it aside to delete it ({})", e(123)));
+    }
+
+    #[test]
+    fn a_rename_never_replaces_a_file_at_the_target() {
+        let (_t, root) = tmp();
+        let (from, to) = (root.join("cache"), root.join("cache.sweep-deleting-x"));
+        fs::write(&from, "mine").unwrap();
+        fs::write(&to, "someone else's").unwrap();
+        assert!(rename_no_replace(&from, &to).is_err());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "someone else's");
+        assert_eq!(fs::read_to_string(&from).unwrap(), "mine");
+        // A folder onto a file, and a free name, behave as before.
+        fs::create_dir(root.join("dir")).unwrap();
+        assert!(rename_no_replace(&root.join("dir"), &to).is_err());
+        rename_no_replace(&root.join("dir"), &root.join("dir2")).unwrap();
+        assert!(root.join("dir2").is_dir());
+    }
+
+    #[test]
+    fn put_back_never_replaces_a_file_now_at_the_path() {
+        let (_t, root) = tmp();
+        let aside = root.join("cache.sweep-deleting-x");
+        fs::write(&aside, "moved").unwrap();
+        fs::write(root.join("cache"), "new").unwrap();
+        let out = put_back(&aside, &root.join("cache"), "Moved or replaced since the scan");
         assert!(
-            matches!(&out, CleanOutcome::Skipped { reason } if !reason.starts_with("In use") && reason.contains("move it aside")),
+            matches!(&out, CleanOutcome::Skipped { reason } if reason.contains("couldn't move it back")),
             "{out:?}"
         );
-        assert!(long.join("x.bin").exists());
+        assert_eq!(fs::read_to_string(root.join("cache")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "moved");
     }
 }
