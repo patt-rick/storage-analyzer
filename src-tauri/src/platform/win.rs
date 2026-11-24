@@ -154,10 +154,28 @@ pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
     Ok((info.dwVolumeSerialNumber, out))
 }
 
+/// The system Windows folder (`C:\Windows`), from the OS rather than the
+/// user-settable `SystemRoot` variable. `GetSystemWindowsDirectoryW`, not
+/// `GetWindowsDirectoryW`: on a terminal server the latter can be a
+/// per-user folder. `None` on failure.
+pub fn windows_dir() -> Option<std::path::PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| std::path::PathBuf::from(OsString::from_wide(&buf[..n])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{junction, write};
+
+    #[test]
+    fn windows_dir_is_a_plain_local_folder() {
+        let d = crate::platform::windows_dir().expect("windows dir");
+        assert!(d.is_dir(), "{d:?}");
+        assert!(crate::sources::caches::usable_base(&d), "{d:?}");
+    }
 
     #[test]
     fn verbatim_adds_prefix_and_backslashes() {

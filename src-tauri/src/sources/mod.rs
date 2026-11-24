@@ -1,5 +1,7 @@
 //! Where candidates come from. Each source finds its own candidates, says
 //! what a fresh measurement rules out, and re-checks and cleans its own items.
+#[allow(dead_code)] // step 2: used from Task 8 (test builds too, until then)
+pub mod caches;
 pub mod project;
 
 use std::path::PathBuf;

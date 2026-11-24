@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::git::GitBadge;
-use crate::model::Candidate;
+use crate::model::{Candidate, CandidateKind};
+use crate::sources::caches;
 
 const DAY: i64 = 86_400;
 /// `tick_decision`'s reason for an unknown git state (made specific, when
@@ -36,6 +37,9 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     if !c.eligible {
         return Err(c.reason.clone().unwrap_or_else(|| "Not eligible".into()));
     }
+    if c.kind == CandidateKind::Cache {
+        return caches::tick_decision(c);
+    }
     let f = c.folder.to_ascii_lowercase();
     if f == ".venv" || f == "venv" {
         return Err("Virtual environments may not rebuild exactly".into());
@@ -43,6 +47,9 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     match c.badge {
         GitBadge::Dirty => return Err("Project has uncommitted changes".into()),
         GitBadge::Unknown => return Err(GIT_UNKNOWN.into()),
+        // Only caches have no badge; a project folder labelled this way has
+        // an unknown git state and never starts ticked.
+        GitBadge::NotApplicable => return Err(GIT_UNKNOWN.into()),
         GitBadge::NoGit if !NO_GIT_PRETICK.iter().any(|n| n.eq_ignore_ascii_case(&f)) => {
             return Err("Not a git project; check before deleting".into())
         }
@@ -72,7 +79,6 @@ pub fn pre_ticked(c: &Candidate, now: i64, age_days: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::CandidateKind;
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_800_000_000;
@@ -124,6 +130,12 @@ mod tests {
         assert!(pre_ticked(&cand("target", GitBadge::NoGit, 90, true), NOW, 30));
         assert!(!pre_ticked(&cand("dist", GitBadge::NoGit, 90, true), NOW, 30));
         assert!(!pre_ticked(&cand("build", GitBadge::NoGit, 90, true), NOW, 30));
+    }
+
+    #[test]
+    fn project_folder_without_a_badge_is_never_ticked() {
+        let r = tick_decision(&cand("node_modules", GitBadge::NotApplicable, 90, true), NOW, 30);
+        assert_eq!(r, Err(GIT_UNKNOWN.into()));
     }
 
     #[test]
