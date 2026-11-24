@@ -111,6 +111,8 @@ pub struct ScanResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum CleanOutcome {
+    /// `bytes` is this item measured alone: a file hard-linked into several
+    /// cleaned items counts in each, so a sum over items may overstate.
     Freed { bytes: u64 },
     Partial { freed: u64, reason: String },
     Failed { reason: String },

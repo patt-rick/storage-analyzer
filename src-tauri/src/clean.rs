@@ -1,6 +1,7 @@
 //! Clean pipeline: re-check every item, then delete up to 4 at once.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -9,22 +10,22 @@ use rayon::prelude::*;
 use crate::delete;
 use crate::git::GitCache;
 use crate::model::{Candidate, CleanItemResult, CleanOutcome};
+use crate::platform;
 use crate::safety;
 use crate::size::{self, Measured, Seen};
 use crate::sources::project::SkipSet;
 
+/// Re-checks and deletes each candidate, up to 4 at once. Each item's bytes
+/// are measured on their own (a fresh `Seen` per item), so a file hard-linked
+/// into two ticked items counts in both: summed totals may overstate.
 pub fn run_clean(
     cands: &[Candidate],
     skip: &SkipSet,
     dry_run: bool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
 ) -> Vec<CleanItemResult> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .expect("clean thread pool");
     let git = GitCache::default();
-    pool.install(|| {
+    let work = || {
         cands
             .par_iter()
             .map(|c| {
@@ -33,24 +34,44 @@ pub fn run_clean(
                 r
             })
             .collect()
-    })
+    };
+    match rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+        Ok(pool) => pool.install(work),
+        // No dedicated pool (out of threads/handles): run on the global one.
+        Err(_) => work(),
+    }
 }
 
 fn measure(path: &Path) -> Option<Measured> {
     size::size_of(path, &Seen::default(), &AtomicBool::new(false)).ok()
 }
 
-fn clean_one(c: &Candidate, skip: &SkipSet, git: &GitCache, dry_run: bool) -> CleanOutcome {
-    let path = Path::new(&c.path);
-    let skipped = |r: &str| CleanOutcome::Skipped { reason: r.to_string() };
-    if fs::symlink_metadata(path).is_err() {
-        return skipped("No longer exists");
+/// The folder at `path` is still the one scanned: present, not itself a link,
+/// same canonical path, and no link on any ancestor.
+fn still_same_folder(path: &Path, c: &Candidate) -> Result<(), &'static str> {
+    match platform::is_reparse(path) {
+        Err(_) => return Err("No longer exists"),
+        Ok(true) => return Err("Moved or replaced since the scan"),
+        Ok(false) => {}
     }
     let canon = fs::canonicalize(path)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     if canon.is_empty() || canon != c.canonical {
-        return skipped("Moved or replaced since the scan");
+        return Err("Moved or replaced since the scan");
+    }
+    safety::no_links_on_path(path)
+}
+
+fn clean_one(c: &Candidate, skip: &SkipSet, git: &GitCache, dry_run: bool) -> CleanOutcome {
+    let path = Path::new(&c.path);
+    let skipped = |r: &str| CleanOutcome::Skipped { reason: r.to_string() };
+    // Never act on a row the scan refused, whatever the caller sent.
+    if !c.eligible {
+        return skipped(c.reason.as_deref().unwrap_or("Not eligible"));
+    }
+    if let Err(reason) = still_same_folder(path, c) {
+        return skipped(reason);
     }
     if let Err(reason) = safety::assess(path, skip, git).eligible {
         return CleanOutcome::Skipped { reason };
@@ -66,14 +87,27 @@ fn clean_one(c: &Candidate, skip: &SkipSet, git: &GitCache, dry_run: bool) -> Cl
     if m.unreadable > 0 {
         return skipped("Part of it can't be read");
     }
+    // The checks above (git, a full measure) can take tens of seconds: re-check
+    // the folder and its ancestors for links right before deleting. A gap
+    // remains between this check and `delete_tree`; there `remove_dir_all`
+    // removes a link swapped in at the top as a link, never following it, but
+    // an ancestor swapped in that window is resolved by name.
+    if let Err(reason) = still_same_folder(path, c) {
+        return skipped(reason);
+    }
     let before = m.bytes;
     if dry_run {
         return CleanOutcome::DryRun { bytes: before };
     }
     match delete::delete_tree(path) {
         Ok(()) => CleanOutcome::Freed { bytes: before },
+        // Reported an error but the folder is gone (e.g. a late error on the
+        // top folder after its contents went): everything was freed.
+        Err(_) if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+            CleanOutcome::Freed { bytes: before }
+        }
         Err(e) => {
-            let remaining = if path.exists() { measure(path).map_or(before, |m| m.bytes) } else { 0 };
+            let remaining = measure(path).map_or(before, |m| m.bytes);
             if remaining < before {
                 CleanOutcome::Partial { freed: before - remaining, reason: e.to_string() }
             } else {
@@ -194,6 +228,28 @@ mod tests {
                 r[0].outcome
             );
         }
+        assert!(p.join("node_modules/a.bin").exists());
+    }
+
+    #[test]
+    fn ineligible_candidate_is_skipped_untouched() {
+        let (_t, root) = tmp();
+        let p = project(&root);
+        let mut c = scan(&root);
+        assert!(c[0].eligible, "setup: eligible at scan time");
+        c[0].eligible = false;
+        c[0].reason = Some("Contains a git repository".into());
+        for dry_run in [true, false] {
+            let r = run_clean(&c, &none(), dry_run, &|_| {});
+            assert_eq!(
+                r[0].outcome,
+                CleanOutcome::Skipped { reason: "Contains a git repository".into() },
+                "dry_run={dry_run}"
+            );
+        }
+        c[0].reason = None;
+        let r = run_clean(&c, &none(), false, &|_| {});
+        assert_eq!(r[0].outcome, CleanOutcome::Skipped { reason: "Not eligible".into() });
         assert!(p.join("node_modules/a.bin").exists());
     }
 

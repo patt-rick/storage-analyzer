@@ -53,15 +53,8 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     }
 
     // 2. No link anywhere on the path.
-    for a in path.ancestors() {
-        if a.parent().is_none() {
-            break; // drive root
-        }
-        match platform::is_reparse(a) {
-            Ok(false) => {}
-            Ok(true) => return no("Inside a link or cloud folder", GitBadge::Unknown),
-            Err(_) => return no("Path can't be read", GitBadge::Unknown),
-        }
+    if let Err(reason) = no_links_on_path(path) {
+        return no(reason, GitBadge::Unknown);
     }
 
     // 3. Exclusions, protected and tool areas (judged on the normalized path),
@@ -117,6 +110,23 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     Assessment { eligible, badge: info.badge, last_commit: info.last_commit }
 }
 
+/// `Ok` when neither `path` nor any ancestor below the drive root is a link
+/// (junction, symlink, mount point, cloud placeholder). Never follows links;
+/// a component that can't be read counts as a refusal.
+pub fn no_links_on_path(path: &Path) -> Result<(), &'static str> {
+    for a in path.ancestors() {
+        if a.parent().is_none() {
+            break; // drive root
+        }
+        match platform::is_reparse(a) {
+            Ok(false) => {}
+            Ok(true) => return Err("Inside a link or cloud folder"),
+            Err(_) => return Err("Path can't be read"),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +165,19 @@ mod tests {
         junction(&link, &real);
         let a = assess(&link.join("node_modules"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("link"));
+    }
+
+    #[test]
+    fn no_links_on_path_finds_junction_ancestor() {
+        let (_t, root) = tmp();
+        let real = root.join("real");
+        write(&real.join("node_modules/a.js"), 2);
+        assert_eq!(no_links_on_path(&real.join("node_modules")), Ok(()));
+        let link = root.join("link");
+        junction(&link, &real);
+        assert_eq!(no_links_on_path(&link.join("node_modules")), Err("Inside a link or cloud folder"));
+        assert_eq!(no_links_on_path(&link), Err("Inside a link or cloud folder"));
+        assert_eq!(no_links_on_path(&root.join("missing/x")), Err("Path can't be read"));
     }
 
     #[test]
