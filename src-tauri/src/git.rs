@@ -134,9 +134,11 @@ fn safe_cwd() -> Result<&'static Path, String> {
 
 /// A path form git would open over the network: two leading separators
 /// (`\\host\share`, `//host/share`, `\\?\UNC\...`, `\\.\...`), or a `\\?\`
-/// anywhere. Leading whitespace is ignored, as git ignores it.
+/// anywhere. Leading whitespace and git's `:(optional)` prefix (2.52+,
+/// stripped before the path is opened) are ignored.
 fn is_network_path(v: &str) -> bool {
     let v = v.trim_start();
+    let v = v.strip_prefix(":(optional)").unwrap_or(v).trim_start();
     let sep = |c: Option<char>| matches!(c, Some('\\' | '/'));
     let mut c = v.chars();
     (sep(c.next()) && sep(c.next())) || v.contains(r"\\?\") || v.contains("//?/")
@@ -169,7 +171,47 @@ fn local_pointer(base: &Path, v: &str, what: &str) -> Result<PathBuf, String> {
     if v.is_empty() || is_network_path(v) {
         return Err(format!("Repository {what} points git at a network path: {v}"));
     }
-    Ok(base.join(v))
+    let mut p = PathBuf::new();
+    // `..` resolved by name, as Windows resolves it before opening anything.
+    for c in base.join(v).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                p.pop();
+            }
+            c => p.push(c),
+        }
+    }
+    // Every folder on the way is checked before anything inside is opened.
+    crate::safety::no_links_on_path(&p)
+        .map_err(|e| format!("Repository {what} is not a plain local folder ({e}): {}", p.display()))?;
+    Ok(p)
+}
+
+/// `Err` when `dir`, any entry in it or (with `deep`) below it is a link: git
+/// would follow it (to a network share, say). Missing is fine.
+fn no_links_in(dir: &Path, deep: bool) -> Result<(), String> {
+    let refuse = |p: &Path| Err(format!("Repository holds a link: {}", p.display()));
+    match platform::is_reparse(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(false) => {}
+        _ => return refuse(dir),
+    }
+    let Ok(md) = std::fs::symlink_metadata(dir) else { return refuse(dir) };
+    if !md.is_dir() {
+        return Ok(());
+    }
+    let (_, entries) = platform::list_dir(dir).map_err(|e| format!("Repository can't be read: {e}"))?;
+    for e in entries {
+        let p = dir.join(&e.name);
+        if e.attributes & platform::ATTR_REPARSE_POINT != 0 {
+            return refuse(&p);
+        }
+        if deep && e.attributes & platform::ATTR_DIRECTORY != 0 {
+            no_links_in(&p, true)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a config file git would read that includes other files or names a
@@ -201,9 +243,22 @@ fn check_config_file(f: &Path) -> Result<(), String> {
     for e in o.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let e = String::from_utf8_lossy(e);
         let (k, v) = e.split_once('\n').unwrap_or((&e, ""));
+        // The subsection (between the first and last dot) can hold a path
+        // too: `url.<base>.insteadOf` rewrites URLs to `<base>`.
+        if let (Some(i), Some(j)) = (k.find('.'), k.rfind('.')) {
+            if i < j && is_network_path(&k[i + 1..j]) {
+                return Err(format!("Repository config points git at a network path ({k})"));
+            }
+        }
         let k = k.to_ascii_lowercase();
         if k.starts_with("include.") || k.starts_with("includeif.") {
             return Err(format!("Repository config includes other files ({k})"));
+        }
+        // A promisor remote makes git fetch missing objects on demand; only
+        // git 2.44+ can be told not to (`GIT_NO_LAZY_FETCH`).
+        let promisor = k == "extensions.partialclone" || (k.starts_with("remote.") && k.ends_with(".promisor"));
+        if promisor && git_version().is_none_or(|v| v < (2, 44)) {
+            return Err(format!("Repository fetches missing objects on demand ({k})"));
         }
         if is_network_path(v) {
             return Err(format!("Repository config points git at a network path ({k})"));
@@ -215,7 +270,15 @@ fn check_config_file(f: &Path) -> Result<(), String> {
 /// Refuse a git dir that borrows objects (`objects/info/alternates`, any
 /// target), shares a network common dir, or has a config `check_config_file`
 /// refuses (`config`, `config.worktree`; in it and in its common dir).
-fn check_git_dir(g: &Path) -> Result<(), String> {
+///
+/// Links: none on the way to it, none among its entries, none in `info`,
+/// `objects/info`, `objects/pack` and anywhere under `refs` (what
+/// `rev-parse`/`ls-files` read). Loose objects are checked by `repo_info`
+/// (`objects_have_no_links`), once per repository. Returns the git dir and
+/// its common dir.
+fn check_git_dir(g: &Path) -> Result<Vec<PathBuf>, String> {
+    crate::safety::no_links_on_path(g)
+        .map_err(|e| format!("Repository folder is not a plain local folder ({e}): {}", g.display()))?;
     let absent = |p: &Path| match std::fs::symlink_metadata(p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(format!("Repository borrows objects from elsewhere: {}", p.display())),
@@ -228,25 +291,35 @@ fn check_git_dir(g: &Path) -> Result<(), String> {
     let mut dirs = vec![g.to_path_buf()];
     dirs.extend(common);
     for d in &dirs {
+        no_links_in(d, false)?;
+        no_links_in(&d.join("info"), false)?;
+        no_links_in(&d.join("objects"), false)?;
+        no_links_in(&d.join("objects/info"), false)?;
+        no_links_in(&d.join("objects/pack"), false)?;
+        no_links_in(&d.join("refs"), true)?;
         absent(&d.join("objects/info/alternates"))?;
         check_config_file(&d.join("config"))?;
         check_config_file(&d.join("config.worktree"))?;
     }
-    Ok(())
+    Ok(dirs)
+}
+
+/// No link anywhere under the `objects` of `dirs` (loose objects included).
+fn objects_have_no_links(dirs: &[PathBuf]) -> Result<(), String> {
+    dirs.iter().try_for_each(|d| no_links_in(&d.join("objects"), true))
 }
 
 /// Does `a` look like a git dir git would take as a bare repository: a
-/// `HEAD` file with `objects` and `refs` folders, or any `commondir` entry
+/// `HEAD`, `objects` and `refs` (in any form), or a `commondir`
 /// (a linked worktree's git dir)? Anything there that can't be read, other
 /// than "not found", counts as present.
 fn looks_like_git_dir(a: &Path) -> bool {
-    let is = |name: &str, dir: bool| match std::fs::symlink_metadata(a.join(name)) {
-        Ok(md) => md.is_dir() == dir,
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    // Any form counts: Git for Windows only checks that `objects` and
+    // `refs` exist (files and links pass).
+    let any = |name: &str| {
+        !matches!(std::fs::symlink_metadata(a.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     };
-    let any = |name: &str| !matches!(std::fs::symlink_metadata(a.join(name)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    (is("HEAD", false) && is("objects", true) && is("refs", true)) || any("commondir")
+    (any("HEAD") && any("objects") && any("refs")) || any("commondir")
 }
 
 /// Checks made before git runs at all for `dir`: no repository git could
@@ -257,6 +330,12 @@ fn looks_like_git_dir(a: &Path) -> bool {
 /// innermost: git climbs past a `.git` it doesn't recognise. An ancestor
 /// that is itself a git dir (`looks_like_git_dir`) is refused too.
 pub fn preflight(dir: &Path) -> Result<(), String> {
+    preflight_dirs(dir).map(drop)
+}
+
+/// `preflight`, returning every git dir (and common dir) it checked.
+fn preflight_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut checked = Vec::new();
     let d = try_norm(dir).map_err(|e| format!("folder can't be read: {e}"))?;
     for a in d.ancestors() {
         if looks_like_git_dir(a) {
@@ -280,9 +359,9 @@ pub fn preflight(dir: &Path) -> Result<(), String> {
             };
             local_pointer(a, v.trim(), ".git file")?
         };
-        check_git_dir(&g)?;
+        checked.extend(check_git_dir(&g)?);
     }
-    Ok(())
+    Ok(checked)
 }
 
 fn stderr(o: &Output) -> String {
@@ -528,9 +607,11 @@ fn last_commit(top: &Path) -> Option<i64> {
 }
 
 /// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
-/// A repository `preflight` refuses is `Unknown`, and git isn't run in it.
+/// A repository `preflight` refuses, or with a link among its objects, is
+/// `Unknown`, and git isn't run in it.
 pub fn repo_info(top: &Path) -> RepoInfo {
-    if preflight(top).is_err() {
+    let ok = preflight_dirs(top).and_then(|dirs| objects_have_no_links(&dirs));
+    if ok.is_err() {
         return RepoInfo { badge: GitBadge::Unknown, last_commit: None };
     }
     RepoInfo { badge: badge(top), last_commit: last_commit(top) }
@@ -741,7 +822,13 @@ mod tests {
             let top = toplevel(&r.join("dist"));
             let _ = tracks_anything(&r, &r.join("dist"));
             let info = repo_info(&r);
+            // The repo-level refusal aside (`preflight`), git itself must not
+            // fetch either: ask it directly, past the refusal.
+            let direct_badge = badge(&r);
+            let direct_last = last_commit(&r);
             assert!(!marker.exists(), "{scheme}: a lazy fetch ran a repo-configured command");
+            assert_ne!(direct_badge, GitBadge::Clean, "{scheme}");
+            assert_eq!(direct_last, None, "{scheme}");
             assert_ne!(info.badge, GitBadge::Clean, "{scheme}: HEAD can't be read: not proven clean");
             assert_eq!(info.last_commit, None, "{scheme}");
             assert!(!matches!(top, Ok(None)), "{scheme}: a repo is never 'no repo'");
@@ -966,7 +1053,7 @@ mod tests {
 
     #[test]
     fn network_path_forms_are_recognised() {
-        for v in [r"\\host\s\x", "//host/s/x", r"\/host/s", r"\\?\UNC\host\s", r"\\.\UNC\host\s", r"x\\?\UNC\h\s", " \\\\host\\s"] {
+        for v in [r"\\host\s\x", "//host/s/x", r"\/host/s", r"\\?\UNC\host\s", r"\\.\UNC\host\s", r"x\\?\UNC\h\s", " \\\\host\\s", r":(optional)\\host\s", ":(optional) //host/s"] {
             assert!(is_network_path(v), "{v}");
         }
         for v in [r"C:\x", "/c/x", r"\x\y", "x", "https://example.com/x", r"..\x", ""] {
@@ -1080,6 +1167,87 @@ mod tests {
         write(&g.join("commondir"), 1);
         write(&g.join("p/x"), 1);
         assert!(refused(&g.join("p")).contains("bare"));
+        // Git for Windows only asks that `objects` and `refs` exist: plain
+        // files, or links, are enough.
+        for kind in ["files", "junctions"] {
+            let (_t3, root) = tmp();
+            let f = root.join("f");
+            fs::create_dir_all(&f).unwrap();
+            fs::write(f.join("HEAD"), "ref: refs/heads/main
+").unwrap();
+            for n in ["objects", "refs"] {
+                if kind == "files" {
+                    fs::write(f.join(n), "").unwrap();
+                } else {
+                    fs::create_dir_all(root.join(format!("{n}-real"))).unwrap();
+                    crate::testutil::junction(&f.join(n), &root.join(format!("{n}-real")));
+                }
+            }
+            write(&f.join("p/x"), 1);
+            assert!(refused(&f.join("p")).contains("bare"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_url_rewrite_naming_a_network_path_is_refused() {
+        // The network path is in the key: `url.<base>.insteadOf`.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["config", "url.//localhost/sweep-no-such-share/.insteadOf", "x:"]);
+        assert!(refused(&r.join("dist")).contains("network"));
+    }
+
+    #[test]
+    fn a_promisor_remote_is_refused_where_git_can_fetch_on_demand() {
+        // Before git 2.44 nothing turns the on-demand fetch off.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["config", "remote.origin.url", "https://example.invalid/x"]);
+        run_git(&r, &["config", "remote.origin.promisor", "true"]);
+        if git_version().is_some_and(|v| v >= (2, 44)) {
+            eprintln!("note: git 2.44+ here; lazy fetches are off, the refusal isn't needed");
+            return;
+        }
+        refused(&r.join("dist"));
+        let (_t2, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["config", "extensions.partialClone", "origin"]);
+        refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn links_inside_the_git_dir_are_refused() {
+        // git follows them (to a network share, say) reading refs, packs
+        // or loose objects.
+        let link = |from: &Path, store: &Path| {
+            fs::rename(from, store).unwrap();
+            crate::testutil::junction(from, store);
+        };
+        for sub in ["refs", "refs/heads", "objects/pack", "info"] {
+            let (_t, root) = tmp();
+            let r = plain_repo(&root);
+            let d = r.join(".git").join(sub.replace('/', "\\"));
+            fs::create_dir_all(&d).unwrap();
+            link(&d, &root.join("store"));
+            refused(&r.join("dist"));
+            assert_eq!(repo_info(&r).badge, GitBadge::Unknown, "{sub}");
+        }
+        // A loose object's fan-out folder: read by `cat-file`/`diff-index`.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        let head = git_out(&r, &["rev-parse", "HEAD"], "");
+        link(&r.join(".git").join("objects").join(&head[..2]), &root.join("store"));
+        let info = repo_info(&r);
+        assert_eq!((info.badge, info.last_commit), (GitBadge::Unknown, None));
+        // A link on the way to a `.git` file's git dir.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::rename(r.join(".git"), root.join("real/g")).unwrap();
+        crate::testutil::junction(&r.join("sub"), &root.join("real"));
+        fs::write(r.join(".git"), "gitdir: sub/g
+").unwrap();
+        refused(&r.join("dist"));
     }
 
     #[test]
