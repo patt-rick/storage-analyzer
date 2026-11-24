@@ -88,6 +88,24 @@ impl Store {
         save_json(&self.file("settings.json"), s)
     }
 
+    /// Removes temp files a crashed save left behind (`<name>.json.<pid>.<n>.tmp`).
+    /// Only ones a minute old or more: a fresh one may be a save in progress.
+    pub fn remove_stale_temp_files(&self) {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return };
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for e in rd.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ours = name.ends_with(".tmp") && name.contains(".json.");
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < cutoff);
+            if ours && stale && e.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+
     pub fn load_last_scan(&self) -> Option<ScanResult> {
         load_json(&self.file("last-scan.json")).ok().flatten()
     }
@@ -246,6 +264,31 @@ mod tests {
             let v = Settings { roots: vec![bad.into()], ..Settings::default() };
             assert!(v.cleaned().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn stale_temp_files_are_removed_fresh_and_others_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for name in ["settings.json.12.0.tmp", "last-scan.json.9.3.tmp"] {
+            let f = fs::File::create(d.join(name)).unwrap();
+            f.set_modified(old).unwrap();
+        }
+        fs::write(d.join("settings.json.1.1.tmp"), "in progress").unwrap(); // fresh
+        let other = fs::File::create(d.join("notes.tmp")).unwrap(); // not ours
+        other.set_modified(old).unwrap();
+        drop(other);
+        fs::write(d.join("settings.json"), "{}").unwrap();
+        Store::new(d.to_path_buf()).remove_stale_temp_files();
+        let mut left: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["notes.tmp", "settings.json", "settings.json.1.1.tmp"]);
+        // A missing folder is fine.
+        Store::new(d.join("nope")).remove_stale_temp_files();
     }
 
     #[test]

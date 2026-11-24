@@ -71,15 +71,13 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     let Some(norm_parent) = normalized.parent() else {
         return no("Not a project folder", GitBadge::Unknown);
     };
-    let mut inside_never_descend = false;
-    for c in norm_parent.components() {
-        let c = c.as_os_str().to_string_lossy();
-        // A name exclusion added after the scan still covers everything below it.
-        if skip.skips_name(&c) {
-            return no("Excluded or protected location", GitBadge::Unknown);
-        }
-        inside_never_descend |= rules::never_descend(&c);
+    // A name exclusion added after the scan still covers everything below it.
+    if skip.skips_any_name(norm_parent) {
+        return no("Excluded or protected location", GitBadge::Unknown);
     }
+    let inside_never_descend = norm_parent
+        .components()
+        .any(|c| rules::never_descend(&c.as_os_str().to_string_lossy()));
     if inside_never_descend {
         return no("Inside a dependency or tool folder", GitBadge::Unknown);
     }

@@ -33,7 +33,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(SharedScan::default())
-        .manage(Arc::new(AppState::new(Store::new(Store::default_dir()))))
+        .manage(Arc::new(AppState::new({
+            let store = Store::new(Store::default_dir());
+            store.remove_stale_temp_files();
+            store
+        })))
         .invoke_handler(tauri::generate_handler![
             // Explore (UI hidden until build step 7)
             commands::scan,

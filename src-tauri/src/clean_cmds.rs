@@ -51,6 +51,19 @@ impl AppState {
     }
 }
 
+/// Emits `scan-done` when dropped: the real outcome once the scan has
+/// finished, or `cancelled: true` if the scan thread panicked, so the UI never
+/// waits forever.
+struct ScanDoneOnDrop {
+    app: AppHandle,
+    done: ScanDone,
+}
+impl Drop for ScanDoneOnDrop {
+    fn drop(&mut self) {
+        let _ = self.app.emit("scan-done", self.done.clone());
+    }
+}
+
 /// Sets the state back to Idle when dropped, even on panic.
 struct IdleOnDrop(Arc<AppState>);
 impl Drop for IdleOnDrop {
@@ -156,6 +169,14 @@ impl AppState {
         if cands.len() != wanted.len() {
             return Err("Some items are not in the current scan. Rescan first.".into());
         }
+        // The clean refuses these too; refuse the whole request up front.
+        if let Some(c) = cands.iter().find(|c| !c.eligible) {
+            return Err(format!(
+                "{} can't be cleaned: {}",
+                c.path,
+                c.reason.as_deref().unwrap_or("not eligible")
+            ));
+        }
         Ok(cands)
     }
 
@@ -175,14 +196,14 @@ impl AppState {
         r.candidates.retain(|c| ids.insert(c.id.clone()));
         // Without the exclusions, excluded rows would show as eligible.
         let settings = self.settings()?;
-        let skip = SkipSet::new(
-            settings.path_exclusions.iter().map(PathBuf::from),
-            &settings.name_exclusions,
-            None,
-        );
+        // The same exclusions a clean re-checks (`safety::assess`).
+        let skip = SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions);
         for c in r.candidates.iter_mut() {
+            if !c.eligible {
+                continue;
+            }
             let path = norm(&PathBuf::from(&c.path));
-            if c.eligible && (skip.skips_path(&path) || skip.skips_name(&c.folder)) {
+            if skip.skips_path(&path) || skip.skips_any_name(&path) || skip.skips_name(&c.folder) {
                 c.eligible = false;
                 c.pre_ticked = false;
                 c.tick_reason = None;
@@ -204,6 +225,13 @@ pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: Stri
     *st.cancel.lock().unwrap() = cancel.clone();
     let settings = st.settings()?;
     std::thread::spawn(move || {
+        let mut done = ScanDoneOnDrop {
+            app: app.clone(),
+            done: ScanDone { scan_id: scan_id.clone(), skipped_dirs: 0, cancelled: true },
+        };
+        // Declared after `done`, so dropped first: Idle before `scan-done`,
+        // on panic too.
+        let idle = idle;
         let input = ScanInput {
             scan_id: scan_id.clone(),
             roots: settings.roots.iter().map(PathBuf::from).collect(),
@@ -216,14 +244,14 @@ pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: Stri
         if !result.cancelled {
             let _ = st.store.save_last_scan(&result);
         }
-        let done = ScanDone {
+        done.done = ScanDone {
             scan_id,
             skipped_dirs: result.skipped_dirs,
             cancelled: result.cancelled,
         };
         *st.last.lock().unwrap() = Some(result);
         drop(idle);
-        let _ = app.emit("scan-done", done);
+        drop(done);
     });
     Ok(())
 }
@@ -275,7 +303,10 @@ pub async fn clean(
 
         // Drop freed items from the stored results; shrink partial ones.
         // Saved after the lock is released: the save syncs to disk.
-        let snapshot = {
+        // A dry run changes nothing on disk, so nothing to update.
+        let snapshot = if dry {
+            None
+        } else {
             let mut last = st.last.lock().unwrap();
             last.as_mut().map(|scan| {
                 for r in &results {
@@ -292,7 +323,8 @@ pub async fn clean(
                 scan.clone()
             })
         };
-        if let Some(scan) = snapshot {
+        // A cancelled scan was never saved; don't save it now either.
+        if let Some(scan) = snapshot.filter(|s| !s.cancelled) {
             let _ = st.store.save_last_scan(&scan);
         }
         results
@@ -358,6 +390,46 @@ mod tests {
         let (_s, st) = state_with(r);
         let cands = st.select("s1", vec![id.clone(), id]).unwrap();
         assert_eq!(cands.len(), 1);
+    }
+
+    #[test]
+    fn ineligible_ids_are_refused() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/x.bin"), 10);
+        let mut r = scan(vec![root.clone()]);
+        r.candidates[0].eligible = false;
+        r.candidates[0].reason = Some("Contains a git repository".into());
+        let id = r.candidates[0].id.clone();
+        let (_s, st) = state_with(r);
+        let e = st.select("s1", vec![id]).unwrap_err();
+        assert!(e.contains("can't be cleaned"), "{e}");
+    }
+
+    #[test]
+    fn results_apply_name_exclusions_on_any_parent() {
+        let (_t, root) = tmp();
+        write(&root.join("keepme/p/package.json"), 2);
+        write(&root.join("keepme/p/node_modules/x.bin"), 10);
+        write(&root.join("other/package.json"), 2);
+        write(&root.join("other/node_modules/x.bin"), 10);
+        let r = scan(vec![root.clone()]);
+        assert_eq!(r.candidates.len(), 2);
+        let (_s, st) = state_with(r);
+        let settings = Settings {
+            name_exclusions: vec![" keepme ".into(), "   ".into()],
+            ..Settings::default()
+        };
+        st.store.save_settings(&settings).unwrap();
+        let out = st.results().unwrap().unwrap();
+        for c in &out.candidates {
+            let excluded = c.path.contains("keepme");
+            assert_eq!(c.eligible, !excluded, "{}", c.path);
+            if excluded {
+                assert_eq!(c.reason.as_deref(), Some("Excluded by you"));
+                assert!(!c.pre_ticked);
+            }
+        }
     }
 
     #[test]

@@ -105,6 +105,12 @@ impl SkipSet {
         self.names.matches(name)
     }
 
+    /// Does a name exclusion match any component of `p` (normalized)? An
+    /// exclusion on a folder covers everything below it.
+    pub fn skips_any_name(&self, p: &Path) -> bool {
+        p.components().any(|c| self.skips_name(&c.as_os_str().to_string_lossy()))
+    }
+
     /// `<users_root>\<profile>\<x>\…` where `x` is a dot-folder, `AppData` or `scoop`.
     fn in_tool_area(&self, k: &str) -> bool {
         let Some(users) = &self.users_root else { return false };
@@ -344,6 +350,14 @@ mod tests {
         let skip = SkipSet::standard(&[padded], &[]);
         assert!(skip.skips_path(&root.join("a").join("x")));
         assert!(!skip.skips_path(&root.join("b")));
+    }
+
+    #[test]
+    fn name_exclusion_matches_any_component() {
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &["keep".to_string()], None);
+        assert!(skip.skips_any_name(Path::new(r"C:\code\Keep\p\node_modules")));
+        assert!(skip.skips_any_name(Path::new(r"C:\code\p\keep")));
+        assert!(!skip.skips_any_name(Path::new(r"C:\code\keeper\p\node_modules")));
     }
 
     #[test]

@@ -17,7 +17,6 @@ pub struct Seen {
 
 pub struct Measured {
     pub bytes: u64,
-    pub files: u64,
     /// Folder has a `.pnpm` child: files are hard links into the pnpm store.
     pub pnpm: bool,
     /// A `.git` folder or file exists somewhere inside: a repository whose
@@ -43,7 +42,7 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
     let pnpm = dir.join(".pnpm").is_dir();
     let mut has_git = false;
     let mut unreadable = 0u64;
-    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut bytes = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -83,11 +82,10 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
             };
             if counted {
                 bytes += sz;
-                files += 1;
             }
         }
     }
-    Ok(Measured { bytes, files, pnpm, has_git, unreadable })
+    Ok(Measured { bytes, pnpm, has_git, unreadable })
 }
 
 #[cfg(test)]
@@ -138,7 +136,6 @@ mod tests {
         write(&t.join("sub/b.bin"), 50_000);
         let s = size(&t);
         assert!(s.bytes >= 150_000);
-        assert_eq!(s.files, 2);
     }
 
     #[test]
