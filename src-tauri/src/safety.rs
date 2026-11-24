@@ -231,6 +231,21 @@ mod tests {
     }
 
     #[test]
+    fn repo_pointing_git_at_a_network_path_is_not_eligible() {
+        let (_t, root) = tmp();
+        let r = root.join("r");
+        git_repo(&r);
+        write(&r.join("package.json"), 2);
+        fs::write(r.join(".gitignore"), "node_modules/\n").unwrap();
+        commit_all(&r);
+        write(&r.join("node_modules/a.js"), 2);
+        crate::testutil::git(&r, &["config", "core.excludesFile", r"\\localhost\sweep-no-such-share\x"]);
+        let a = assess(&r.join("node_modules"), &none(), &GitCache::default());
+        assert!(a.eligible.unwrap_err().contains("network"));
+        assert_eq!(a.badge, GitBadge::Unknown);
+    }
+
+    #[test]
     fn excluded_path_is_not_eligible() {
         let (_t, root) = tmp();
         write(&root.join("p/package.json"), 2);

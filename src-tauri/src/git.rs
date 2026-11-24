@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::platform;
 use crate::proc::{self, Output, ProcError};
 use crate::sources::project::try_norm;
 
@@ -98,6 +99,163 @@ fn git_with(cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Result<Output,
     proc::run("git", &all, Some(cwd), &env, &remove, TIMEOUT)
 }
 
+/// An empty folder of Sweep's own (`%TEMP%\sweep-git-empty`) to run git
+/// from when the question isn't about a repository: never the process cwd,
+/// and never a folder a repository could be found in. `Err` if it can't be
+/// made, is a link, or isn't empty.
+fn safe_cwd() -> Result<&'static Path, String> {
+    static DIR: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join("sweep-git-empty");
+        std::fs::create_dir_all(&d).map_err(|e| format!("can't make {}: {e}", d.display()))?;
+        let d = try_norm(&d).map_err(|e| format!("can't read {}: {e}", d.display()))?;
+        if platform::is_reparse(&d).unwrap_or(true) {
+            return Err(format!("{} is a link", d.display()));
+        }
+        match std::fs::read_dir(&d).map(|mut r| r.next().is_none()) {
+            Ok(true) => Ok(d),
+            _ => Err(format!("{} is not empty", d.display())),
+        }
+    })
+    .as_deref()
+    .map_err(Clone::clone)
+}
+
+/// A path form git would open over the network: two leading separators
+/// (`\\host\share`, `//host/share`, `\\?\UNC\...`, `\\.\...`), or a `\\?\`
+/// anywhere. Leading whitespace is ignored, as git ignores it.
+fn is_network_path(v: &str) -> bool {
+    let v = v.trim_start();
+    let sep = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    let mut c = v.chars();
+    (sep(c.next()) && sep(c.next())) || v.contains(r"\\?\") || v.contains("//?/")
+}
+
+/// Largest pointer file (`.git` file, `commondir`) read; larger is refused.
+const MAX_POINTER: u64 = 4096;
+
+/// The trimmed text of a small pointer file (`.git` file, `commondir`). A
+/// link, a non-file, an unreadable or an oversized file is an `Err`.
+fn read_pointer(f: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let bad = || format!("Unrecognised repository at {}", f.display());
+    let md = std::fs::symlink_metadata(f).map_err(|_| bad())?;
+    if !md.is_file() || platform::is_reparse(f).unwrap_or(true) {
+        return Err(format!("Repository file is a link: {}", f.display()));
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(f)
+        .and_then(|h| h.take(MAX_POINTER + 1).read_to_end(&mut buf))
+        .map_err(|_| bad())?;
+    if buf.len() as u64 > MAX_POINTER {
+        return Err(bad());
+    }
+    Ok(String::from_utf8(buf).map_err(|_| bad())?.trim().to_string())
+}
+
+/// `v` (from a pointer file in `base`) as a path; a network path is an `Err`.
+fn local_pointer(base: &Path, v: &str, what: &str) -> Result<PathBuf, String> {
+    if v.is_empty() || is_network_path(v) {
+        return Err(format!("Repository {what} points git at a network path: {v}"));
+    }
+    Ok(base.join(v))
+}
+
+/// Refuse a config file git would read that includes other files or names a
+/// network path. Parsed by git itself (`--no-includes`, from `safe_cwd` with
+/// discovery stopped there), never scanned as raw bytes: a value can continue
+/// over a backslash-newline. A link, or a file git can't parse, is an `Err`;
+/// missing is fine.
+fn check_config_file(f: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(format!("Repository config can't be read: {}", f.display())),
+        Ok(md) if !md.is_file() || platform::is_reparse(f).unwrap_or(true) => {
+            return Err(format!("Repository config is a link: {}", f.display()))
+        }
+        Ok(_) => {}
+    }
+    let cwd = safe_cwd()?;
+    let Some(file) = f.to_str() else {
+        return Err("repository path is not valid Unicode".into());
+    };
+    let ceiling = cwd.to_string_lossy();
+    let args = ["config", "--no-includes", "--file", file, "-z", "--list"];
+    let o = git_with(cwd, &args, &[("GIT_CEILING_DIRECTORIES", &ceiling)])
+        .map_err(|e| format!("git failed: {e}"))?;
+    if o.code != Some(0) {
+        return Err(format!("Repository config can't be read: {}", stderr(&o)));
+    }
+    // Each entry is `key\nvalue\0`, or `key\0` for a key with no value.
+    for e in o.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let e = String::from_utf8_lossy(e);
+        let (k, v) = e.split_once('\n').unwrap_or((&e, ""));
+        let k = k.to_ascii_lowercase();
+        if k.starts_with("include.") || k.starts_with("includeif.") {
+            return Err(format!("Repository config includes other files ({k})"));
+        }
+        if is_network_path(v) {
+            return Err(format!("Repository config points git at a network path ({k})"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a git dir that borrows objects (`objects/info/alternates`, any
+/// target), shares a network common dir, or has a config `check_config_file`
+/// refuses (`config`, `config.worktree`; in it and in its common dir).
+fn check_git_dir(g: &Path) -> Result<(), String> {
+    let absent = |p: &Path| match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("Repository borrows objects from elsewhere: {}", p.display())),
+    };
+    let commondir = g.join("commondir");
+    let common = match std::fs::symlink_metadata(&commondir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(local_pointer(g, &read_pointer(&commondir)?, "commondir")?),
+    };
+    let mut dirs = vec![g.to_path_buf()];
+    dirs.extend(common);
+    for d in &dirs {
+        absent(&d.join("objects/info/alternates"))?;
+        check_config_file(&d.join("config"))?;
+        check_config_file(&d.join("config.worktree"))?;
+    }
+    Ok(())
+}
+
+/// Checks made before git runs at all for `dir`: no repository git could
+/// read from `dir` may make it open a file over the network (which sends the
+/// user's NTLM hash to the host named) or a file these checks didn't read.
+/// For every ancestor's `.git`: a link is refused; a `.git` file's `gitdir:`
+/// must be local; then `check_git_dir`. Every ancestor, not only the
+/// innermost: git climbs past a `.git` it doesn't recognise.
+pub fn preflight(dir: &Path) -> Result<(), String> {
+    let d = try_norm(dir).map_err(|e| format!("folder can't be read: {e}"))?;
+    for a in d.ancestors() {
+        let m = a.join(".git");
+        let md = match std::fs::symlink_metadata(&m) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(format!("Unrecognised repository at {}", a.display())),
+            Ok(md) => md,
+        };
+        if md.file_type().is_symlink() || platform::is_reparse(&m).unwrap_or(true) {
+            return Err(format!("Repository marker is a link: {}", m.display()));
+        }
+        let g = if md.is_dir() {
+            m
+        } else {
+            let text = read_pointer(&m)?;
+            let Some(v) = text.strip_prefix("gitdir:") else {
+                return Err(format!("Unrecognised repository at {}", a.display()));
+            };
+            local_pointer(a, v.trim(), ".git file")?
+        };
+        check_git_dir(&g)?;
+    }
+    Ok(())
+}
+
 fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).trim().to_string()
 }
@@ -119,6 +277,7 @@ pub fn has_git_marker(dir: &Path) -> bool {
 /// entirely. So a `.git` anywhere from `dir` up to (not including) the top
 /// level git answered is an `Err`: the folder is never judged by an outer repo.
 pub fn toplevel(dir: &Path) -> Result<Option<PathBuf>, String> {
+    preflight(dir)?;
     match git(dir, &["rev-parse", "--show-toplevel"]) {
         Ok(o) if o.code == Some(0) => {
             let top = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
@@ -335,7 +494,11 @@ fn last_commit(top: &Path) -> Option<i64> {
 }
 
 /// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
+/// A repository `preflight` refuses is `Unknown`, and git isn't run in it.
 pub fn repo_info(top: &Path) -> RepoInfo {
+    if preflight(top).is_err() {
+        return RepoInfo { badge: GitBadge::Unknown, last_commit: None };
+    }
     RepoInfo { badge: badge(top), last_commit: last_commit(top) }
 }
 
@@ -735,6 +898,143 @@ mod tests {
         assert_eq!(tracks_anything(&r, &r.join("Über/dist")), Ok(false));
         assert_eq!(tracks_anything(&r, &r.join("über/dist")), Ok(false));
         assert_eq!(tracks_anything(&r, &r.join("Übersicht/dist")), Ok(true));
+    }
+
+    /// A UNC path that names a share this machine doesn't have: the tests
+    /// only ever store it as a string, and git must never open it.
+    const UNC: &str = r"\\localhost\sweep-no-such-share\x";
+
+    /// A committed repo at `root\repo` with an ignored, untracked `dist`.
+    fn plain_repo(root: &Path) -> PathBuf {
+        let r = root.join("repo");
+        git_repo(&r);
+        fs::write(r.join(".gitignore"), "dist/\n").unwrap();
+        write(&r.join("a.txt"), 1);
+        commit_all(&r);
+        write(&r.join("dist/x"), 1);
+        r
+    }
+
+    /// `toplevel(dir)`'s error; panics if `dir` was answered.
+    fn refused(dir: &Path) -> String {
+        match toplevel(dir) {
+            Err(e) => e,
+            other => panic!("{} was not refused: {other:?}", dir.display()),
+        }
+    }
+
+    #[test]
+    fn network_path_forms_are_recognised() {
+        for v in [r"\\host\s\x", "//host/s/x", r"\/host/s", r"\\?\UNC\host\s", r"\\.\UNC\host\s", r"x\\?\UNC\h\s", " \\\\host\\s"] {
+            assert!(is_network_path(v), "{v}");
+        }
+        for v in [r"C:\x", "/c/x", r"\x\y", "x", "https://example.com/x", r"..\x", ""] {
+            assert!(!is_network_path(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn repo_config_naming_other_files_or_network_paths_is_refused() {
+        // Any include (even a local one: its target isn't checked) and any
+        // value that is a network path: git would open it, sending the
+        // user's NTLM hash to whoever the path names.
+        for (k, v) in [
+            ("include.path", "local.inc"),
+            ("includeIf.gitdir:C:/.path", "local.inc"),
+            ("core.excludesFile", UNC),
+            ("core.attributesFile", "//localhost/sweep-no-such-share/x"),
+            ("core.hooksPath", r"C:\x\\?\UNC\localhost\sweep-no-such-share"),
+        ] {
+            let (_t, root) = tmp();
+            let r = plain_repo(&root);
+            run_git(&r, &["config", k, v]);
+            refused(&r.join("dist"));
+            assert_eq!(repo_info(&r).badge, GitBadge::Unknown, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_continued_line_cannot_hide_a_network_path() {
+        // `key = \` + newline continues the value: a raw-byte scan of the
+        // file would see no line whose value starts with `//`.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        let cfg = r.join(".git/config");
+        let mut s = fs::read_to_string(&cfg).unwrap();
+        s.push_str("[core]\n\texcludesFile = \\\n//localhost/sweep-no-such-share/x\n");
+        fs::write(&cfg, s).unwrap();
+        refused(&r.join("dist"));
+        assert_eq!(repo_info(&r).badge, GitBadge::Unknown);
+    }
+
+    #[test]
+    fn worktree_config_naming_a_network_path_is_refused() {
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        fs::write(r.join(".git/config.worktree"), format!("[core]\n\texcludesFile = {}\n", UNC.replace('\\', "\\\\")))
+            .unwrap();
+        refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn git_file_pointing_at_a_network_path_is_refused() {
+        // Read by the very first git call (`rev-parse`): refused before it.
+        for v in [UNC, "//localhost/sweep-no-such-share/x", r"\\?\UNC\localhost\sweep-no-such-share\x", r"\\.\UNC\localhost\s\x"] {
+            let (_t, root) = tmp();
+            let p = root.join("p");
+            write(&p.join("dist/x"), 1);
+            fs::write(p.join(".git"), format!("gitdir: {v}\n")).unwrap();
+            let e = refused(&p.join("dist"));
+            assert!(e.contains("network"), "{v}: {e}");
+        }
+    }
+
+    #[test]
+    fn commondir_pointing_at_a_network_path_is_refused() {
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["worktree", "add", "-q", "../wt"]);
+        let wt = root.join("wt");
+        fs::write(r.join(".git/worktrees/wt/commondir"), format!("{UNC}\n")).unwrap();
+        let e = refused(&wt);
+        assert!(e.contains("network"), "{e}");
+    }
+
+    #[test]
+    fn borrowed_objects_are_refused() {
+        // `objects/info/alternates` makes git open other object stores (any
+        // path, network included): never followed.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        fs::write(r.join(".git/objects/info/alternates"), r"C:\nowhere\objects").unwrap();
+        refused(&r.join("dist"));
+        assert_eq!(repo_info(&r).badge, GitBadge::Unknown);
+    }
+
+    #[test]
+    fn git_marker_that_is_a_link_is_refused() {
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        fs::rename(r.join(".git"), root.join("store")).unwrap();
+        crate::testutil::junction(&r.join(".git"), &root.join("store"));
+        refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn worktrees_and_plain_repos_still_work() {
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["config", "core.excludesFile", r"C:\local\ignore"]);
+        assert!(toplevel(&r.join("dist")).unwrap().unwrap().ends_with("repo"));
+        assert_eq!(tracks_anything(&r, &r.join("dist")), Ok(false));
+        assert_eq!(repo_info(&r).badge, GitBadge::Clean);
+        run_git(&r, &["worktree", "add", "-q", "../wt"]);
+        let wt = root.join("wt");
+        write(&wt.join("dist/x"), 1);
+        let top = toplevel(&wt.join("dist")).unwrap().unwrap();
+        assert!(top.ends_with("wt"));
+        assert_eq!(tracks_anything(&top, &wt.join("dist")), Ok(false));
+        assert_eq!(repo_info(&top).badge, GitBadge::Clean);
     }
 
     #[test]
