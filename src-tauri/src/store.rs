@@ -95,7 +95,7 @@ impl Store {
         let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         for e in rd.filter_map(Result::ok) {
             let name = e.file_name().to_string_lossy().into_owned();
-            let ours = name.ends_with(".tmp") && name.contains(".json.");
+            let ours = is_our_temp_name(&name);
             let stale = e
                 .metadata()
                 .and_then(|m| m.modified())
@@ -139,6 +139,19 @@ fn backup_path(path: &Path) -> PathBuf {
 /// `Err`, file untouched. Unusable content (invalid UTF-8, bad JSON) -> the
 /// original is preserved as `.bak` and `Ok(None)` returned, so a later save of
 /// defaults cannot destroy it.
+/// `<settings.json|last-scan.json>.<digits>.<digits>.tmp`, exactly what
+/// `save_json` writes for the store's own files.
+fn is_our_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_suffix(".tmp") else { return false };
+    ["settings.json.", "last-scan.json."].iter().any(|base| {
+        rest.strip_prefix(base).is_some_and(|tail| {
+            let mut parts = tail.split('.');
+            let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+            digits(parts.next()) && digits(parts.next()) && parts.next().is_none()
+        })
+    })
+}
+
 fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
@@ -271,14 +284,20 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = t.path();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        for name in ["settings.json.12.0.tmp", "last-scan.json.9.3.tmp"] {
+        for name in [
+            "settings.json.12.0.tmp",
+            "last-scan.json.9.3.tmp",
+            "settings.json.123.4.tmp",
+        ] {
             let f = fs::File::create(d.join(name)).unwrap();
             f.set_modified(old).unwrap();
         }
         fs::write(d.join("settings.json.1.1.tmp"), "in progress").unwrap(); // fresh
-        let other = fs::File::create(d.join("notes.tmp")).unwrap(); // not ours
-        other.set_modified(old).unwrap();
-        drop(other);
+        // Old but not ours: kept.
+        for name in ["notes.tmp", "foo.json.old.tmp", "settings.json.x.1.tmp"] {
+            let f = fs::File::create(d.join(name)).unwrap();
+            f.set_modified(old).unwrap();
+        }
         fs::write(d.join("settings.json"), "{}").unwrap();
         Store::new(d.to_path_buf()).remove_stale_temp_files();
         let mut left: Vec<String> = fs::read_dir(d)
@@ -286,7 +305,10 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, vec!["notes.tmp", "settings.json", "settings.json.1.1.tmp"]);
+        assert_eq!(
+            left,
+            vec!["foo.json.old.tmp", "notes.tmp", "settings.json", "settings.json.1.1.tmp", "settings.json.x.1.tmp"]
+        );
         // A missing folder is fine.
         Store::new(d.join("nope")).remove_stale_temp_files();
     }

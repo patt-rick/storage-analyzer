@@ -50,7 +50,8 @@ fn measure(path: &Path) -> Option<Measured> {
 /// same canonical path, and no link on any ancestor.
 fn still_same_folder(path: &Path, c: &Candidate) -> Result<(), &'static str> {
     match platform::is_reparse(path) {
-        Err(_) => return Err("No longer exists"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("No longer exists"),
+        Err(_) => return Err("Path can't be read"),
         Ok(true) => return Err("Moved or replaced since the scan"),
         Ok(false) => {}
     }

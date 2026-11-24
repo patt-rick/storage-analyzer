@@ -14,8 +14,9 @@ use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResul
 use crate::sources::project::{norm, SkipSet};
 use crate::store::{HistoryEntry, Settings, Store};
 
-const SETTINGS_UNREADABLE: &str = "Couldn't read settings, try again";
 use crate::sweep::{self, ScanInput, ScanSink};
+
+const SETTINGS_UNREADABLE: &str = "Couldn't read settings, try again";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Busy {
@@ -181,6 +182,8 @@ impl AppState {
     }
 
     fn results(&self) -> Result<Option<ScanResult>, String> {
+        // last-scan.json is parsed under the `last` lock on purpose: concurrent
+        // callers wait for one load instead of each parsing it (no double load).
         let mut r = {
             let mut last = self.last.lock().unwrap();
             if last.is_none() {
@@ -216,7 +219,7 @@ impl AppState {
 
 /// Start a scan with a caller-chosen id (so the UI can match events that
 /// arrive before this call returns).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
     state.claim(Busy::Scanning)?;
     let st: Arc<AppState> = state.inner().clone();
