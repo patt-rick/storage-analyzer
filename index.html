@@ -2,97 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="/src/styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Storage Analyzer</title>
-    <script type="module" src="/src/main.ts" defer></script>
+    <title>Sweep</title>
   </head>
-
   <body>
-    <div id="app">
-      <div id="titlebar" data-tauri-drag-region>
-        <div class="tb-title">
-          <span class="tb-logo"></span>
-          <span>Storage Analyzer</span>
-        </div>
-        <div class="tb-controls">
-          <button id="win-min" class="tb-btn" title="Minimize" aria-label="Minimize">
-            <svg width="10" height="10" viewBox="0 0 10 10"><rect x="0" y="4.5" width="10" height="1" fill="currentColor"/></svg>
-          </button>
-          <button id="win-max" class="tb-btn" title="Maximize" aria-label="Maximize">
-            <svg width="10" height="10" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg>
-          </button>
-          <button id="win-close" class="tb-btn tb-close" title="Close" aria-label="Close">
-            <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 1 L9 9 M9 1 L1 9" stroke="currentColor" stroke-width="1.2"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div id="body">
-        <nav id="rail">
-          <div class="rail-logo" title="Storage Analyzer">SA</div>
-          <div class="rail-sep"></div>
-          <div id="drive-rail"></div>
-          <div class="rail-spacer"></div>
-          <button id="pick-folder" class="rail-pill rail-action" title="Choose folder…" aria-label="Choose folder">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          </button>
-        </nav>
-
-        <aside id="sidebar">
-          <div id="target-head">
-            <div id="target-name">Choose a drive</div>
-            <div id="target-sub">Pick a drive or folder to scan</div>
-          </div>
-          <button id="scan-btn">Scan</button>
-
-          <details id="exclude" class="exclude">
-            <summary>
-              <span>Exclusions</span>
-              <span id="exclude-count" class="exclude-count"></span>
-            </summary>
-            <label class="exclude-toggle">
-              <input type="checkbox" id="exclude-system" checked />
-              <span>Skip system files &amp; folders</span>
-            </label>
-            <label class="exclude-field-label" for="exclude-custom">
-              Custom patterns
-            </label>
-            <textarea
-              id="exclude-custom"
-              class="exclude-custom"
-              rows="4"
-              spellcheck="false"
-              placeholder="One per line, e.g.&#10;node_modules&#10;*.tmp&#10;cache*"
-            ></textarea>
-            <div class="exclude-hint">
-              Matches names anywhere. <code>*</code> and <code>?</code> wildcards.
-            </div>
-          </details>
-
-          <div id="progress" hidden>
-            <div class="bar"><div id="bar-fill"></div></div>
-            <div id="progress-text"></div>
-          </div>
-          <div id="summary"></div>
-        </aside>
-
-        <main id="content">
-          <header id="topbar">
-            <nav id="breadcrumb"></nav>
-          </header>
-          <section id="tree-panel"><div id="tree"></div></section>
-          <section id="treemap-panel"><canvas id="treemap"></canvas></section>
-          <section id="extras">
-            <div class="tabs">
-              <button data-tab="largest" class="active">Largest files</button>
-              <button data-tab="bytype">By type</button>
-            </div>
-            <div id="tab-largest" class="tabpane"></div>
-            <div id="tab-bytype" class="tabpane" hidden></div>
-          </section>
-        </main>
-      </div>
-    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
