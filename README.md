@@ -75,7 +75,10 @@ most 15 minutes).
 
 A cache with a git repository or an unreadable folder inside isn't offered
 (Cargo's git checkouts may hold repositories), nor is one a tool cleans that
-contains a link. Your path and name exclusions apply to caches too. Every check
+contains a link. The one exception is the links pnpm 10 keeps to the projects
+using its store (`<store>\v10\projects\<entry>`): pnpm reads them to know what
+is in use, prune never deletes through them, and Sweep never counts or follows
+them. Your path and name exclusions apply to caches too. Every check
 runs again just before cleaning.
 
 Deletes are permanent (not sent to the Recycle Bin). Turn on **Dry run** in

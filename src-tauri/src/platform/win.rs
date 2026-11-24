@@ -23,6 +23,9 @@ pub const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
 pub const ATTR_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 /// Cloud placeholder / offline: reading would download, and size isn't local.
 pub const ATTR_NOT_LOCAL: u32 = ATTR_OFFLINE | ATTR_RECALL_ON_OPEN | ATTR_RECALL_ON_DATA_ACCESS;
+/// Reparse tags of a junction (mount point) and of a symbolic link.
+pub const TAG_MOUNT_POINT: u32 = 0xA000_0003;
+pub const TAG_SYMLINK: u32 = 0xA000_000C;
 /// `CREATE_NO_WINDOW` process creation flag.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -64,6 +67,9 @@ pub struct RawEntry {
     pub allocation_size: u64,
     /// NTFS file id; equal for hard links of one file. 0 when unknown.
     pub file_id: i64,
+    /// The reparse tag when `attributes` has `ATTR_REPARSE_POINT` (the
+    /// listing reports it in place of the EA size), else 0.
+    pub reparse_tag: u32,
 }
 
 struct Handle(HANDLE);
@@ -143,6 +149,7 @@ pub fn list_dir(path: &Path) -> io::Result<(u32, Vec<RawEntry>)> {
                     attributes: e.FileAttributes,
                     allocation_size: e.AllocationSize.max(0) as u64,
                     file_id: e.FileId,
+                    reparse_tag: if e.FileAttributes & ATTR_REPARSE_POINT != 0 { e.EaSize } else { 0 },
                 });
             }
             if e.NextEntryOffset == 0 {

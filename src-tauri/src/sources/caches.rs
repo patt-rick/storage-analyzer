@@ -95,6 +95,16 @@ pub struct CacheSpec {
     /// Without a tool: the tool that re-downloads what Sweep deletes, named
     /// in the row's note.
     rebuilt_by: Option<&'static str>,
+    /// Links the tool itself keeps inside, which don't refuse the row.
+    own_links: OwnLinks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnLinks {
+    /// Any link inside a tool-cleaned cache refuses it (Decision 22).
+    None,
+    /// pnpm's project links (`pnpm_project_links`).
+    PnpmProjects,
 }
 
 /// Node tools (npm, pnpm, Yarn, and corepack when it is the shim): code
@@ -133,6 +143,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: None,
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "pnpm",
@@ -155,6 +166,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: false,
         dry_run_note: Some("A prune frees only what no project uses, which may be much less than the store's size"),
         rebuilt_by: None,
+        own_links: OwnLinks::PnpmProjects,
     },
     CacheSpec {
         key: "yarn",
@@ -182,6 +194,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: None,
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "cargo-registry-cache",
@@ -195,6 +208,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "cargo-registry-src",
@@ -208,6 +222,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "cargo-git-checkouts",
@@ -222,6 +237,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "gradle",
@@ -235,6 +251,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: Some("Gradle"),
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "pip",
@@ -257,6 +274,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: None,
+        own_links: OwnLinks::None,
     },
     CacheSpec {
         key: "nuget",
@@ -278,6 +296,7 @@ pub const CACHES: &[CacheSpec] = &[
         pre_tick: true,
         dry_run_note: None,
         rebuilt_by: None,
+        own_links: OwnLinks::None,
     },
 ];
 
@@ -442,6 +461,57 @@ fn version_verdict(program: &str, v: &VersionCheck, out: &Result<Output, ProcErr
         }
         Err(_) => unsure(),
     }
+}
+
+/// What a fresh measurement of the cache at `path` rules out: `refusal`,
+/// except that links where the cache's own tool keeps them are allowed
+/// (only the pnpm store has any).
+fn checked_refusal(spec: &CacheSpec, path: &Path, m: &Measured) -> Option<&'static str> {
+    if spec.own_links == OwnLinks::PnpmProjects && m.links > 0 && pnpm_project_links(path) == Some(m.links) {
+        // Every link the measurement met is a pnpm project link.
+        let rest = Measured { bytes: m.bytes, pnpm: m.pnpm, has_git: m.has_git, unreadable: m.unreadable, links: 0 };
+        return refusal(spec, &rest);
+    }
+    refusal(spec, m)
+}
+
+/// The links pnpm keeps in its store at `<store>\v<digits>\projects\<entry>`,
+/// counted; `None` if any folder on the way can't be listed.
+///
+/// pnpm 10 records each project that uses the store as a junction (or
+/// symlink) there, pointing at the project. They are allowed in a store
+/// `pnpm store prune` cleans, because pnpm itself reads these entries to
+/// know which packages are still in use, and prune does not delete through
+/// them. Sweep never follows them either: `size_of` counts a link and never
+/// enters it, so the projects behind them are not part of the store's size.
+///
+/// Only a junction or symbolic link to a folder exactly at that depth counts,
+/// under real folders (`v<digits>` and `projects` themselves must not be
+/// links). The caller allows the store's links only if this count equals
+/// every link the measurement met, so one anywhere else still refuses.
+fn pnpm_project_links(store: &Path) -> Option<u64> {
+    let plain_dir = |e: &platform::RawEntry| {
+        e.attributes & platform::ATTR_DIRECTORY != 0 && e.attributes & platform::ATTR_REPARSE_POINT == 0
+    };
+    let dir_link = |e: &platform::RawEntry| {
+        e.attributes & platform::ATTR_DIRECTORY != 0
+            && e.attributes & platform::ATTR_REPARSE_POINT != 0
+            && (e.reparse_tag == platform::TAG_MOUNT_POINT || e.reparse_tag == platform::TAG_SYMLINK)
+    };
+    let store_version = |name: &str| {
+        name.strip_prefix('v').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut n = 0u64;
+    let (_, top) = platform::list_dir(store).ok()?;
+    for v in top.iter().filter(|e| plain_dir(e) && store_version(&e.name.to_string_lossy())) {
+        let vdir = store.join(&v.name);
+        let (_, inside) = platform::list_dir(&vdir).ok()?;
+        for p in inside.iter().filter(|e| plain_dir(e) && e.name.eq_ignore_ascii_case("projects")) {
+            let (_, entries) = platform::list_dir(&vdir.join(&p.name)).ok()?;
+            n += entries.iter().filter(|e| dir_link(e)).count() as u64;
+        }
+    }
+    Some(n)
 }
 
 /// What a fresh measurement rules out.
@@ -635,7 +705,7 @@ impl Source for CacheSource {
 
     fn after_measure(&self, c: &mut Candidate, m: &Measured, now: i64, age_days: u32) -> Option<&'static str> {
         let refused = match spec_for_id(&c.id) {
-            Some(spec) => refusal(spec, m),
+            Some(spec) => checked_refusal(spec, Path::new(&c.path), m),
             None => Some("Not a known cache"),
         };
         // The size is known now, so the "> 1 GiB" rule can decide.
@@ -683,7 +753,7 @@ impl CacheSource {
         let Some(m) = size::measure_alone(path) else {
             return skipped("Can't be read right now");
         };
-        if let Some(r) = refusal(spec, &m) {
+        if let Some(r) = checked_refusal(spec, path, &m) {
             return skipped(r);
         }
         // The checks above take a while: re-check for a swapped-in link right
@@ -1541,6 +1611,110 @@ mod tests {
         assert_eq!(out, CleanOutcome::Skipped { reason: "Contains a link; Sweep won't let a tool clean it".into() });
         assert!(calls.lock().unwrap().is_empty());
         assert!(root.join("precious").join("keep.txt").exists());
+    }
+
+    const LINK_REFUSAL: &str = "Contains a link; Sweep won't let a tool clean it";
+
+    /// The refusal a fresh measurement of the `key` cache under `root` gives.
+    fn refusal_now(root: &Path, key: &str) -> Option<&'static str> {
+        let spec = spec_for_id(&format!("cache:{key}")).unwrap();
+        let path = location(spec, &temp_env(root)).unwrap();
+        checked_refusal(spec, &path, &size::measure_alone(&path).unwrap())
+    }
+
+    #[test]
+    fn a_pnpm_project_link_is_allowed_and_never_followed() {
+        // pnpm 10 keeps `<store>\v10\projects\<entry>`, a junction to each
+        // project using the store.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        let store = root.join("Local").join("pnpm").join("store");
+        write(&store.join("v10").join("files").join("00").join("a"), 10);
+        write(&root.join("project").join("big.bin"), 500_000);
+        fs::create_dir_all(store.join("v10").join("projects")).unwrap();
+        junction(&store.join("v10").join("projects").join("3f2a9c"), &root.join("project"));
+
+        let m = size::measure_alone(&store).unwrap();
+        assert_eq!(m.links, 1);
+        assert!(m.bytes < 500_000, "the project behind the junction is not counted: {}", m.bytes);
+        assert_eq!(refusal_now(&root, "pnpm"), None);
+
+        // Offered, never pre-ticked (even when big), and cleaned by a prune.
+        let (t, calls) = tools(ALL_TOOLS);
+        let src = source(&e, t, quiet());
+        let mut c = row(&detect(&src), "pnpm").clone();
+        assert!(c.eligible, "{:?}", c.reason);
+        c.size = Some(PRETICK_BYTES * 10);
+        let big = Measured { bytes: PRETICK_BYTES * 10, pnpm: false, has_git: false, unreadable: 0, links: 1 };
+        assert_eq!(src.after_measure(&mut c, &big, 0, 30), None);
+        assert!(!c.pre_ticked);
+        assert!(matches!(src.clean(&c, true), CleanOutcome::DryRun { bytes, .. } if bytes < 500_000));
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Freed { .. }));
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args[..2], ["store".to_string(), "prune".to_string()]);
+        assert!(root.join("project").join("big.bin").exists());
+    }
+
+    #[test]
+    fn a_link_anywhere_else_in_the_pnpm_store_refuses() {
+        let at = |rel: &[&str]| rel.iter().collect::<PathBuf>();
+        for link in [
+            at(&["v10", "projects", "x", "y"]),
+            at(&["v10", "other"]),
+            at(&["v10", "files", "00", "link"]),
+            at(&["files", "00", "link"]),
+            at(&["projects", "abc"]),
+            at(&["vx", "projects", "abc"]),
+            at(&["v", "projects", "abc"]),
+            at(&["v10", "projects"]),
+            at(&["v10"]),
+        ] {
+            let (_t, root) = tmp();
+            let e = temp_env(&root);
+            let store = root.join("Local").join("pnpm").join("store");
+            write(&store.join("tmp").join("a"), 10);
+            write(&root.join("elsewhere").join("keep.bin"), 10);
+            fs::create_dir_all(store.join(&link).parent().unwrap()).unwrap();
+            let c = scanned(&e, "pnpm");
+            junction(&store.join(&link), &root.join("elsewhere"));
+            assert_eq!(refusal_now(&root, "pnpm"), Some(LINK_REFUSAL), "{}", link.display());
+            let (t, calls) = tools(ALL_TOOLS);
+            let out = source(&e, t, quiet()).clean(&c, false);
+            assert_eq!(out, CleanOutcome::Skipped { reason: LINK_REFUSAL.into() }, "{}", link.display());
+            assert!(calls.lock().unwrap().is_empty());
+            assert!(root.join("elsewhere").join("keep.bin").exists());
+        }
+    }
+
+    #[test]
+    fn an_allowed_pnpm_link_doesnt_excuse_another() {
+        let (_t, root) = tmp();
+        let store = root.join("Local").join("pnpm").join("store");
+        fs::create_dir_all(store.join("v10").join("projects")).unwrap();
+        fs::create_dir_all(store.join("v10").join("files")).unwrap();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        junction(&store.join("v10").join("projects").join("ok"), &root.join("elsewhere"));
+        assert_eq!(refusal_now(&root, "pnpm"), None);
+        junction(&store.join("v10").join("files").join("bad"), &root.join("elsewhere"));
+        assert_eq!(refusal_now(&root, "pnpm"), Some(LINK_REFUSAL));
+    }
+
+    #[test]
+    fn other_caches_get_no_pnpm_exception() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("elsewhere")).unwrap();
+        for (key, base) in [
+            ("npm", r"Local\npm-cache"),
+            ("yarn", r"Local\Yarn\Cache"),
+            ("pip", r"Local\pip\Cache"),
+            ("nuget", r"me\.nuget\packages"),
+        ] {
+            let projects = root.join(base).join("v10").join("projects");
+            fs::create_dir_all(&projects).unwrap();
+            junction(&projects.join("abc"), &root.join("elsewhere"));
+            assert_eq!(refusal_now(&root, key), Some(LINK_REFUSAL), "{key}");
+        }
     }
 
     #[test]
