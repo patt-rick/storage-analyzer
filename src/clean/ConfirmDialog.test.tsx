@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { cand } from "./testData";
+import { cacheCand, cand } from "./testData";
 import { humanSize } from "../format";
 
 const items = [
@@ -119,4 +119,17 @@ test("closing returns focus to the opener, or to the page if the opener is disab
   rerender(<Page open disabled={false} />);
   rerender(<Page open={false} disabled />);
   expect(document.activeElement).toBe(document.querySelector("main"));
+});
+
+test("caches change the wording and say how they are cleaned", () => {
+  const mixed = [...items, cacheCand({ id: "cache:npm", size: 1_000_000 })];
+  render(<ConfirmDialog items={mixed} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/4 items will be permanently deleted/)).toBeTruthy();
+  expect(screen.getByText(/cleaned with their own tool/)).toBeTruthy();
+  expect(screen.getByText(`Global caches: 1 · ${humanSize(1_000_000)}`)).toBeTruthy();
+});
+
+test("no cache sentence when only project folders are selected", () => {
+  render(<ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.queryByText(/cleaned with their own tool/)).toBeNull();
 });

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Candidate, CleanItemResult, CleanResponse, Settings } from "../api";
 import { humanSize } from "../format";
 import { CleanView, cleanSummary } from "./CleanView";
-import { cand } from "./testData";
+import { cacheCand, cand } from "./testData";
 
 const h = vi.hoisted(() => ({
   api: {
@@ -333,4 +333,14 @@ test("confirming twice cleans once", async () => {
   await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
   await act(async () => finish({ results: [], notes: [] }));
   expect(h.api.clean).toHaveBeenCalledTimes(1);
+});
+
+test("the clean summary counts items once caches are in", () => {
+  const results = [
+    { id: "a", outcome: { status: "freed" as const, bytes: 10 } },
+    { id: "cache:npm", outcome: { status: "freed" as const, bytes: 10 } },
+  ];
+  const items = [cand({ id: "a" }), cacheCand({ id: "cache:npm" })];
+  expect(cleanSummary(results, false, items)).toMatch(/from 2 items/);
+  expect(cleanSummary(results, false)).toMatch(/from 2 folders/);
 });

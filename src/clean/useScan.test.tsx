@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { CandidateFound, ScanDone, ScanResult } from "../api";
-import { cand } from "./testData";
+import { cacheCand, cand } from "./testData";
 import { useScan } from "./useScan";
 
 const h = vi.hoisted(() => ({
@@ -238,4 +238,48 @@ test("Rescan before the first results load is not undone by that load", async ()
   act(() => h.done!({ scanId: id, skippedDirs: 0, cancelled: false }));
   await waitFor(() => expect(hook.result.current.scanning).toBe(false));
   await waitFor(() => expect(hook.result.current.selection.has("a")).toBe(true));
+});
+
+test("a row first pre-ticked in the final results (a cache measured last) is ticked", async () => {
+  const { hook, id } = await startScan();
+  const npm = cacheCand({ id: "cache:npm", preTicked: false, tickReason: "Not measured yet" });
+  act(() => h.found!({ scanId: id, candidate: npm }));
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(1));
+  expect(hook.result.current.selection.has("cache:npm")).toBe(false);
+  h.api.getResults.mockResolvedValue(
+    fresh({ scanId: id, candidates: [{ ...npm, size: 2 ** 31, preTicked: true, tickReason: null }] }),
+  );
+  act(() => h.done!({ scanId: id, skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.selection.has("cache:npm")).toBe(true));
+});
+
+test("a row the backend refuses only at scan-done (a duplicate's refusal) loses its tick", async () => {
+  const { hook, id } = await startScan();
+  // Streamed eligible: npm pre-ticked, pip ticked by the user mid-scan.
+  const npm = cacheCand({ id: "cache:npm", preTicked: true });
+  const pip = cacheCand({ id: "cache:pip", folder: "pip cache", preTicked: false });
+  act(() => {
+    h.found!({ scanId: id, candidate: npm });
+    h.found!({ scanId: id, candidate: pip });
+  });
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(2));
+  expect(hook.result.current.selection.has("cache:npm")).toBe(true);
+  act(() => hook.result.current.toggle(pip));
+  act(() => hook.result.current.setGroup([npm], true)); // an explicit tick choice too
+  expect([...hook.result.current.selection].sort()).toEqual(["cache:npm", "cache:pip"]);
+
+  // At scan-done both come back refused: a second report of the same folder
+  // was refused, and the row kept carries that refusal.
+  h.api.getResults.mockResolvedValue(
+    fresh({
+      scanId: id,
+      candidates: [
+        { ...npm, eligible: false, preTicked: false, reason: "Contains a link; Sweep won't let a tool clean it" },
+        { ...pip, eligible: false, preTicked: false, reason: "Contains a git repository" },
+      ],
+    }),
+  );
+  act(() => h.done!({ scanId: id, skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.result!.candidates[0].eligible).toBe(false));
+  expect(hook.result.current.selection.size).toBe(0);
 });

@@ -4,7 +4,7 @@ import { humanSize, timeAgo } from "../format";
 import { CandidateList } from "./CandidateList";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu } from "./ContextMenu";
-import { flatten, groupCandidates, totals, type GroupBy } from "./grouping";
+import { flatten, groupCandidates, noun, totals, type GroupBy } from "./grouping";
 import { SettingsPanel } from "./SettingsPanel";
 import { SummaryBar } from "./SummaryBar";
 import { useScan } from "./useScan";
@@ -16,14 +16,14 @@ function freedOf(r: CleanItemResult): number {
   return 0;
 }
 
-const folders = (n: number) => `${n} ${n === 1 ? "folder" : "folders"}`;
-
 /**
  * One line for a finished clean. The mode comes from the outcomes (the
  * backend can force a dry run); `dryRun`, the mode the user confirmed, only
- * when they can't tell (all skipped, or none).
+ * when they can't tell (all skipped, or none). `items` (the confirmed ones)
+ * decide "folders" or "items".
  */
-export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolean): string {
+export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolean, items: Candidate[] = []): string {
+  const folders = (n: number) => `${n} ${noun(items, n)}`;
   const count = (...st: string[]) => results.filter((r) => st.includes(r.outcome.status)).length;
   const dryRun = count("dryRun") > 0 ? true : count("freed", "partial", "failed") > 0 ? false : confirmedDryRun;
   const bytes = humanSize(results.reduce((s, r) => s + freedOf(r), 0));
@@ -65,9 +65,12 @@ export function CleanView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [cleaning, setCleaning] = useState<{ done: number; total: number } | null>(null);
-  const [summary, setSummary] = useState<{ results: CleanItemResult[]; dryRun: boolean; notes: string[] } | null>(
-    null,
-  );
+  const [summary, setSummary] = useState<{
+    results: CleanItemResult[];
+    dryRun: boolean;
+    notes: string[];
+    items: Candidate[];
+  } | null>(null);
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +178,7 @@ export function CleanView() {
         c.items.map((x) => x.id),
         c.dryRun,
       );
-      setSummary({ results, dryRun: c.dryRun, notes });
+      setSummary({ results, dryRun: c.dryRun, notes, items: c.items });
       await scan.reload();
     } catch (e) {
       setError(String(e));
@@ -222,7 +225,7 @@ export function CleanView() {
 
   return (
     <>
-      <SummaryBar reclaimable={t.reclaimable} selected={t.selected} count={t.count}>
+      <SummaryBar reclaimable={t.reclaimable} selected={t.selected} count={t.count} noun={noun(cands, t.count)}>
         {scan.scanning ? (
           <button onClick={() => void scan.cancel()}>Cancel scan</button>
         ) : (
@@ -270,12 +273,12 @@ export function CleanView() {
       )}
       {summary && (
         <div className="toolbar" role="status">
-          {cleanSummary(summary.results, summary.dryRun)}
+          {cleanSummary(summary.results, summary.dryRun, summary.items)}
           {summary.notes.map((n) => (
             <span key={n}>{n}</span>
           ))}
           {problems.map((r) => (
-            <span key={r.id} title={r.id}>
+            <span key={r.id} title={summary.items.find((c) => c.id === r.id)?.path ?? r.id}>
               {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}
             </span>
           ))}

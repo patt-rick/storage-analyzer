@@ -14,13 +14,23 @@ export type Row = { type: "group"; group: Group } | { type: "item"; candidate: C
 
 const bySizeDesc = (a: Candidate, b: Candidate) => (b.size ?? 0) - (a.size ?? 0);
 
+export const CACHE_GROUP = "Global caches";
+
+/** Group key and label. Caches form one group in both views (":" can't occur in a folder name). */
+function groupOf(c: Candidate, by: GroupBy): { key: string; label: string } {
+  if (by === "project") return { key: c.project, label: c.project };
+  if (c.kind === "cache") return { key: ":caches", label: CACHE_GROUP };
+  const k = c.folder.toLowerCase();
+  return { key: k, label: k };
+}
+
 export function groupCandidates(cands: Candidate[], by: GroupBy): Group[] {
   const map = new Map<string, Group>();
   for (const c of cands) {
-    const key = by === "project" ? c.project : c.folder.toLowerCase();
+    const { key, label } = groupOf(c, by);
     let g = map.get(key);
     if (!g) {
-      g = { key, label: by === "project" ? c.project : key, candidates: [], total: 0 };
+      g = { key, label, candidates: [], total: 0 };
       map.set(key, g);
     }
     g.candidates.push(c);
@@ -29,6 +39,12 @@ export function groupCandidates(cands: Candidate[], by: GroupBy): Group[] {
   const groups = [...map.values()];
   for (const g of groups) g.candidates.sort(bySizeDesc);
   return groups.sort((a, b) => b.total - a.total);
+}
+
+/** "folder(s)" while every item is a project folder; "item(s)" once caches are in. */
+export function noun(items: Candidate[], n: number = items.length): string {
+  const word = items.some((c) => c.kind !== "projectFolder") ? "item" : "folder";
+  return n === 1 ? word : `${word}s`;
 }
 
 export function flatten(groups: Group[]): Row[] {

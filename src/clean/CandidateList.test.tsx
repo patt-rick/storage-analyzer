@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { CandidateList } from "./CandidateList";
 import { SummaryBar } from "./SummaryBar";
 import { flatten, groupCandidates, totals } from "./grouping";
-import { cand } from "./testData";
+import { cacheCand, cand } from "./testData";
 import { humanSize } from "../format";
 
 beforeAll(() => {
@@ -83,4 +83,25 @@ test("an eligible row shows both its tick reason and its note", () => {
     "Touched 3 days ago · pnpm: deleting this may free little while the pnpm store remains",
   );
   expect(box.getAttribute("title")).toBe("C:\\p\\node_modules");
+});
+
+test("a cache row is named by its label in both groupings and shows no git badge", () => {
+  const c = cacheCand({ id: "cache:npm", folder: "npm cache", path: "C:\\L\\npm-cache" });
+  for (const by of ["project", "kind"] as const) {
+    const { unmount } = render(
+      <CandidateList
+        rows={flatten(groupCandidates([c], by))}
+        groupBy={by}
+        selection={new Set()}
+        now={0}
+        onToggle={() => {}}
+        onToggleGroup={() => {}}
+        onContextMenu={() => {}}
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: "npm cache" })).toBeTruthy();
+    expect(screen.getByText("Global caches")).toBeTruthy();
+    expect(screen.queryByText(/git/)).toBeNull();
+    unmount();
+  }
 });

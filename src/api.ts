@@ -1,11 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type GitBadge = "clean" | "dirty" | "noGit" | "unknown";
+export type GitBadge = "clean" | "dirty" | "noGit" | "unknown" | "notApplicable";
+export type CandidateKind = "projectFolder" | "cache";
 
 export interface Candidate {
   id: string;
-  kind: "projectFolder";
+  kind: CandidateKind;
   path: string;
   folder: string;
   project: string;

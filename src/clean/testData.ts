@@ -18,3 +18,13 @@ export function cand(over: Partial<Candidate> & { id: string }): Candidate {
     ...over,
   };
 }
+export function cacheCand(over: Partial<Candidate> & { id: string }): Candidate {
+  return cand({
+    kind: "cache",
+    folder: "npm cache",
+    project: "Global caches",
+    badge: "notApplicable",
+    lastTouched: null,
+    ...over,
+  });
+}

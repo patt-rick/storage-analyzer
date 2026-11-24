@@ -9,6 +9,7 @@ const BADGE: Record<GitBadge, string> = {
   dirty: "uncommitted changes",
   noGit: "no git",
   unknown: "git unknown",
+  notApplicable: "",
 };
 
 interface Props {
@@ -107,11 +108,14 @@ function ItemRow(props: {
   onContextMenu: (c: Candidate, x: number, y: number) => void;
 }) {
   const { c } = props;
-  const title = props.groupBy === "project" ? c.folder : c.project;
+  // A cache is named by its label; a project folder by whichever of folder
+  // and project the grouping doesn't already show.
+  const named = c.kind === "cache" || props.groupBy === "project";
+  const title = named ? c.folder : c.project;
   const subId = useId();
   // Eligible rows show why they are (not) ticked and any note; ineligible rows lead with the reason.
   const parts = c.eligible ? [c.tickReason, c.note] : [c.reason, c.note];
-  const sub = parts.filter(Boolean).join(" · ") || (props.groupBy === "project" ? c.path : c.folder);
+  const sub = parts.filter(Boolean).join(" · ") || (named ? c.path : c.folder);
   return (
     <div
       className={`item-row${c.eligible ? "" : " ineligible"}`}

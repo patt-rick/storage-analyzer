@@ -1,5 +1,5 @@
-import { groupCandidates, flatten, totals } from "./grouping";
-import { cand } from "./testData";
+import { groupCandidates, flatten, noun, totals } from "./grouping";
+import { cacheCand, cand } from "./testData";
 
 const items = [
   cand({ id: "1", project: "C:\\a", folder: "node_modules", size: 5 }),
@@ -37,4 +37,23 @@ test("reclaimable counts eligible sized items only", () => {
   expect(t.reclaimable).toBe(56);
   expect(t.selected).toBe(5);
   expect(t.count).toBe(5);
+});
+test("caches group together under Global caches in both views", () => {
+  const list = [
+    cacheCand({ id: "cache:npm", folder: "npm cache", size: 3 }),
+    cacheCand({ id: "cache:pip", folder: "pip cache", size: 4 }),
+    cand({ id: "x", folder: "node_modules", size: 1 }),
+  ];
+  for (const by of ["project", "kind"] as const) {
+    const g = groupCandidates(list, by).find((x) => x.label === "Global caches")!;
+    expect(g.candidates.map((c) => c.id)).toEqual(["cache:pip", "cache:npm"]);
+    expect(g.total).toBe(7);
+  }
+});
+
+test("noun says folders until caches are in", () => {
+  expect(noun([cand({ id: "a" })])).toBe("folder");
+  expect(noun([cand({ id: "a" }), cand({ id: "b" })])).toBe("folders");
+  expect(noun([cand({ id: "a" }), cacheCand({ id: "cache:npm" })])).toBe("items");
+  expect(noun([cacheCand({ id: "cache:npm" })], 1)).toBe("item");
 });

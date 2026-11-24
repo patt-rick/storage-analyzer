@@ -2,7 +2,7 @@ import { useId } from "react";
 import { createPortal } from "react-dom";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
-import { groupCandidates } from "./grouping";
+import { groupCandidates, noun } from "./grouping";
 import { useModal } from "./useModal";
 
 interface Props {
@@ -29,11 +29,17 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
           {unmeasured > 0 && ` (${unmeasured} not yet measured)`}
         </h2>
         <p>
-          {n} {n === 1 ? "folder" : "folders"}{" "}
+          {n} {noun(items)}{" "}
           {dryRun
             ? "will be checked; nothing will be deleted."
             : "will be permanently deleted. They can be rebuilt, but not restored."}
         </p>
+        {!dryRun && items.some((c) => c.kind === "cache") && (
+          <p>
+            Caches are cleaned with their own tool (npm, pnpm, yarn, pip, dotnet) where it is installed; Cargo and
+            Gradle caches are deleted.
+          </p>
+        )}
         <ul>
           {kinds.map((g) => (
             <li key={g.key}>{`${g.label}: ${g.candidates.length} · ${humanSize(g.total)}`}</li>
