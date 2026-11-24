@@ -422,7 +422,7 @@ mod tests {
             fn find(&self, name: &str) -> Option<PathBuf> {
                 self.installed.then(|| PathBuf::from(format!(r"C:\fake\{name}.cmd")))
             }
-            fn run(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str]) -> Result<Output, ProcError> {
+            fn run_for(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str], _: std::time::Duration) -> Result<Output, ProcError> {
                 self.runs.fetch_add(1, Ordering::SeqCst);
                 Ok(Output { code: Some(0), stdout: vec![], stderr: vec![] })
             }

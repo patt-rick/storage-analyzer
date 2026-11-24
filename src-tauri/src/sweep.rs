@@ -454,7 +454,7 @@ mod tests {
             fn find(&self, name: &str) -> Option<PathBuf> {
                 (name == "pnpm").then(|| PathBuf::from(r"C:\fake\pnpm.cmd"))
             }
-            fn run(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str]) -> Result<Output, ProcError> {
+            fn run_for(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str], _: std::time::Duration) -> Result<Output, ProcError> {
                 Err(ProcError::NotFound)
             }
         }

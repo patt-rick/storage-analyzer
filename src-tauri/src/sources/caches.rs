@@ -16,7 +16,7 @@ use crate::delete;
 use crate::git::GitBadge;
 use crate::model::{Candidate, CandidateKind, CleanOutcome};
 use crate::platform;
-use crate::proc::{ProcError, SystemTools, Tools};
+use crate::proc::{Output, ProcError, SystemTools, Tools, TOOL_TIMEOUT, VERSION_TIMEOUT};
 use crate::running::{ProcInfo, Processes, SystemProcesses};
 use crate::safety;
 use crate::size::{self, Measured};
@@ -62,6 +62,18 @@ struct Tool {
     /// that doesn't exist (npm, pnpm): `~\.npmrc` sits in the home folder's
     /// working tree. Yarn gets `--no-default-rc` in `args` instead.
     no_user_config: Option<&'static str>,
+    /// Only one major version of the tool uses this cache: it is asked
+    /// which it is before the row is offered and again before it runs.
+    version: Option<VersionCheck>,
+}
+
+/// How to ask a tool which major version it is, and the one that may clean.
+struct VersionCheck {
+    /// Run with the tool's hygiene (working folder, variables), like a clean.
+    args: &'static [&'static str],
+    /// The tool's name in a reason ("Yarn").
+    name: &'static str,
+    major: u64,
 }
 
 pub struct CacheSpec {
@@ -113,6 +125,7 @@ pub const CACHES: &[CacheSpec] = &[
             remove_prefixes: NODE_VARS,
             extra_env: &[("COREPACK_ENABLE_NETWORK", "0"), ("npm_config_update_notifier", "false")],
             no_user_config: Some("npm_config_userconfig"),
+            version: None,
         }),
         fallback_delete: true,
         busy: Busy::Never,
@@ -133,6 +146,7 @@ pub const CACHES: &[CacheSpec] = &[
             remove_prefixes: NODE_VARS,
             extra_env: NODE_SET,
             no_user_config: Some("npm_config_userconfig"),
+            version: None,
         }),
         // Live projects hard-link into the store: never deleted wholesale.
         fallback_delete: false,
@@ -156,6 +170,11 @@ pub const CACHES: &[CacheSpec] = &[
             remove_prefixes: NODE_VARS,
             extra_env: NODE_SET,
             no_user_config: None,
+            // `Yarn\Cache` is Yarn 1's. Yarn 2+ (often first on `PATH`
+            // through Volta or corepack) keeps its cache elsewhere and
+            // rejects `--no-default-rc`, which Yarn 1 needs here too: without
+            // it Yarn 1 would run a `yarn-path` named in `~\.yarnrc`.
+            version: Some(VersionCheck { args: &["--no-default-rc", "--version"], name: "Yarn", major: 1 }),
         }),
         fallback_delete: true,
         busy: Busy::Never,
@@ -230,6 +249,7 @@ pub const CACHES: &[CacheSpec] = &[
             remove_prefixes: PIP_VARS,
             extra_env: &[],
             no_user_config: None,
+            version: None,
         }),
         fallback_delete: true,
         busy: Busy::Never,
@@ -250,6 +270,7 @@ pub const CACHES: &[CacheSpec] = &[
             remove_prefixes: DOTNET_VARS,
             extra_env: &[("DOTNET_NOLOGO", "1"), ("DOTNET_CLI_TELEMETRY_OPTOUT", "1")],
             no_user_config: None,
+            version: None,
         }),
         fallback_delete: true,
         busy: Busy::Never,
@@ -385,6 +406,44 @@ fn on_network(normalized: &Path) -> bool {
     s.starts_with(r"\\") || s.starts_with("//")
 }
 
+/// The major version in a tool's `--version` output ("1.22.22", "v4.1.0"):
+/// the first non-empty line must be `<digits>.<digits>...`.
+fn major_version(stdout: &[u8]) -> Option<u64> {
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.strip_prefix('v').unwrap_or(line);
+    let mut parts = line.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(major) || !minor.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    major.parse().ok()
+}
+
+/// Why the version a tool reported rules it out; `None` = it may clean.
+fn version_verdict(program: &str, v: &VersionCheck, out: &Result<Output, ProcError>) -> Option<String> {
+    let unsure = || Some(format!("Couldn't check which {} is on PATH", v.name));
+    let other = |which: String| Some(format!("The {program} on PATH is {} {which}, which doesn't use this cache", v.name));
+    match out {
+        Ok(o) if o.code == Some(0) => match major_version(&o.stdout) {
+            Some(m) if m == v.major => None,
+            Some(m) => other(m.to_string()),
+            None => unsure(),
+        },
+        // Yarn 2 and later refuse `--no-default-rc`, which Yarn 1 accepts.
+        Ok(o) => {
+            let said = [&o.stdout, &o.stderr].map(|b| String::from_utf8_lossy(b).into_owned()).join("\n");
+            if v.major == 1 && v.args.iter().any(|a| said.contains(&format!("Unsupported option name (\"{a}\")"))) {
+                other(format!("{} or later", v.major + 1))
+            } else {
+                unsure()
+            }
+        }
+        Err(_) => unsure(),
+    }
+}
+
 /// What a fresh measurement rules out.
 fn refusal(spec: &CacheSpec, m: &Measured) -> Option<&'static str> {
     if m.unreadable > 0 {
@@ -446,11 +505,67 @@ impl CacheSource {
             return Err(r.into());
         }
         if let Some(t) = &spec.tool {
-            if !spec.fallback_delete && self.tools.find(t.program).is_none() {
-                return Err(format!("{} is not installed; Sweep never deletes it by hand", t.program));
+            match self.tools.find(t.program) {
+                None if !spec.fallback_delete => {
+                    return Err(format!("{} is not installed; Sweep never deletes it by hand", t.program));
+                }
+                None => {}
+                Some(program) => {
+                    if let Some(r) = self.version_refusal(t, &program) {
+                        return Err(r);
+                    }
+                }
             }
         }
         Ok(())
+    }
+
+    /// Where a tool runs, and the user config file it is pointed at
+    /// (Decision 19). Never a folder under the profile or a scan root: npm,
+    /// pnpm, Yarn and dotnet look for project files and config
+    /// (`package.json`, `.npmrc`, `.yarnrc`, `global.json`, `NuGet.Config`) in
+    /// the working folder and every folder above it. The Windows folder (from
+    /// the OS) and its drive root are admin-owned; it must resolve to a local
+    /// folder.
+    fn launch(&self, t: &Tool) -> Result<Launch, String> {
+        let unsafe_cwd = || format!("Can't find a safe folder to run {} in", t.program);
+        let cwd = self
+            .env
+            .system_root
+            .as_deref()
+            .filter(|p| usable_base(p) && try_norm(p).is_ok_and(|n| !on_network(&n)))
+            .ok_or_else(unsafe_cwd)?;
+        // Per-user rc files at the profile root (`~\.npmrc`) sit in the home
+        // folder's working tree (a git repo on the owner's machine): npm and
+        // pnpm are pointed at a user config that doesn't exist, in the
+        // admin-owned working folder, so no such file can appear there.
+        let no_rc = cwd.join("sweep-no-user-config");
+        let no_rc_str = no_rc.to_str().ok_or_else(unsafe_cwd)?.to_string();
+        if t.no_user_config.is_some() && fs::symlink_metadata(&no_rc).is_ok() {
+            return Err(format!("{} exists; Sweep won't run {}", no_rc.display(), t.program));
+        }
+        Ok(Launch { cwd: cwd.to_path_buf(), no_rc: no_rc_str })
+    }
+
+    /// Why the `program` found on `PATH` may not clean this cache because of
+    /// its version (Yarn: only Yarn 1). Asked the same way the clean runs.
+    /// Fails closed: an error, a timeout or an answer that can't be read
+    /// refuses. Only a program that is really gone is no refusal here: it
+    /// counts as not installed, as for the clean itself.
+    fn version_refusal(&self, t: &Tool, program: &Path) -> Option<String> {
+        let v = t.version.as_ref()?;
+        let launch = match self.launch(t) {
+            Ok(l) => l,
+            Err(r) => return Some(r),
+        };
+        let args: Vec<String> = v.args.iter().map(|a| a.to_string()).collect();
+        let out = self.tools.run_for(program, &args, &launch.cwd, &launch.env(t), t.remove_prefixes, VERSION_TIMEOUT);
+        if matches!(out, Err(ProcError::NotFound))
+            && fs::symlink_metadata(program).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
+            return None;
+        }
+        version_verdict(t.program, v, &out)
     }
 
     /// How the row will be cleaned, shown on it.
@@ -475,6 +590,8 @@ impl CacheSource {
             Ok(()) => fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             Err(_) => String::new(),
         };
+        // A refused row says why (`reason`), not how it would be cleaned.
+        let note = if a.is_ok() { self.note(spec) } else { None };
         let mut c = Candidate {
             id: id_of(spec),
             kind: CandidateKind::Cache,
@@ -486,7 +603,7 @@ impl CacheSource {
             last_touched: None,
             eligible: a.is_ok(),
             reason: a.err(),
-            note: self.note(spec),
+            note,
             pre_ticked: false,
             tick_reason: None,
             canonical,
@@ -603,40 +720,20 @@ impl CacheSource {
         let Some(program) = self.tools.find(t.program) else {
             return not_installed();
         };
-        // Never a folder under the profile or a scan root: npm, pnpm, Yarn and
-        // dotnet look for project files and config (`package.json`, `.npmrc`,
-        // `.yarnrc`, `global.json`, `NuGet.Config`) in the working folder and
-        // every folder above it. The Windows folder (from the OS) and its
-        // drive root are admin-owned; it must resolve to a local folder.
-        let Some(cwd) = self
-            .env
-            .system_root
-            .as_deref()
-            .filter(|p| usable_base(p) && try_norm(p).is_ok_and(|n| !on_network(&n)))
-        else {
-            return CleanOutcome::Skipped { reason: format!("Can't find a safe folder to run {} in", t.program) };
+        let launch = match self.launch(t) {
+            Ok(l) => l,
+            Err(reason) => return CleanOutcome::Skipped { reason },
         };
+        // The program about to run is the one whose version is checked
+        // (`assess` checked whatever `PATH` named then).
+        if let Some(reason) = self.version_refusal(t, &program) {
+            return CleanOutcome::Skipped { reason };
+        }
         let Some(path_str) = path.to_str() else {
             return CleanOutcome::Skipped { reason: "Path can't be passed to the tool".into() };
         };
-        // Per-user rc files at the profile root (`~\.npmrc`) sit in the home
-        // folder's working tree (a git repo on the owner's machine): npm and
-        // pnpm are pointed at a user config that doesn't exist, in the
-        // admin-owned working folder, so no such file can appear there.
-        let no_rc = cwd.join("sweep-no-user-config");
-        let Some(no_rc_str) = no_rc.to_str() else {
-            return CleanOutcome::Skipped { reason: format!("Can't find a safe folder to run {} in", t.program) };
-        };
-        if t.no_user_config.is_some() && fs::symlink_metadata(&no_rc).is_ok() {
-            return CleanOutcome::Skipped { reason: format!("{} exists; Sweep won't run {}", no_rc.display(), t.program) };
-        }
         let mut args: Vec<String> = t.args.iter().map(|a| a.to_string()).collect();
-        // A `.cmd` shim finds `node` by name: never in the working folder.
-        let mut env: Vec<(&str, &str)> = vec![("NoDefaultCurrentDirectoryInExePath", "1")];
-        env.extend_from_slice(t.extra_env);
-        if let Some(var) = t.no_user_config {
-            env.push((var, no_rc_str));
-        }
+        let mut env = launch.env(t);
         match t.pin {
             Pin::Arg(flag) => {
                 args.push(flag.to_string());
@@ -647,7 +744,7 @@ impl CacheSource {
         // The tool's variable families are cleared first, then `env` is set
         // (so the `NUGET_PACKAGES` pin survives clearing `NUGET_*`). If a
         // family member can't be cleared, the tool doesn't run: Failed.
-        let outcome = match self.tools.run(&program, &args, cwd, &env, t.remove_prefixes) {
+        let outcome = match self.tools.run_for(&program, &args, &launch.cwd, &env, t.remove_prefixes, TOOL_TIMEOUT) {
             Ok(o) if o.code == Some(0) => CleanOutcome::Freed { bytes: before.saturating_sub(remaining(path)) },
             Ok(o) => after_failure(
                 path,
@@ -677,6 +774,26 @@ impl CacheSource {
             },
             Ok(()) => outcome,
         }
+    }
+}
+
+/// Where a tool runs (`CacheSource::launch`).
+struct Launch {
+    cwd: PathBuf,
+    /// The user config file npm and pnpm are pointed at (it doesn't exist).
+    no_rc: String,
+}
+
+impl Launch {
+    /// The variables Sweep sets for `t`, after its families are cleared.
+    fn env<'a>(&'a self, t: &'a Tool) -> Vec<(&'a str, &'a str)> {
+        // A `.cmd` shim finds `node` by name: never in the working folder.
+        let mut env: Vec<(&str, &str)> = vec![("NoDefaultCurrentDirectoryInExePath", "1")];
+        env.extend_from_slice(t.extra_env);
+        if let Some(var) = t.no_user_config {
+            env.push((var, self.no_rc.as_str()));
+        }
+        env
     }
 }
 
@@ -873,28 +990,50 @@ mod tests {
         cwd: PathBuf,
         env: Vec<(String, String)>,
         remove_prefixes: Vec<String>,
+        timeout: std::time::Duration,
     }
 
     type RunFn = dyn Fn(&[String]) -> Result<Output, ProcError> + Send + Sync;
+    type VersionFn = dyn Fn() -> Result<Output, ProcError> + Send + Sync;
+    type Calls = Arc<Mutex<Vec<Call>>>;
 
+    /// Stand-in tools. A run whose last argument is `--version` goes to
+    /// `version` and is recorded in `versions`; every other run (a clean)
+    /// goes to `run` and is recorded in `calls`.
     struct FakeTools {
         installed: Vec<&'static str>,
         run: Box<RunFn>,
-        calls: Arc<Mutex<Vec<Call>>>,
+        version: Box<VersionFn>,
+        calls: Calls,
+        versions: Calls,
     }
 
     impl Tools for FakeTools {
         fn find(&self, name: &str) -> Option<PathBuf> {
             self.installed.contains(&name).then(|| PathBuf::from(format!(r"C:\fake\{name}.cmd")))
         }
-        fn run(&self, program: &Path, args: &[String], cwd: &Path, env: &[(&str, &str)], remove_prefixes: &[&str]) -> Result<Output, ProcError> {
-            self.calls.lock().unwrap().push(Call {
+        fn run_for(
+            &self,
+            program: &Path,
+            args: &[String],
+            cwd: &Path,
+            env: &[(&str, &str)],
+            remove_prefixes: &[&str],
+            timeout: std::time::Duration,
+        ) -> Result<Output, ProcError> {
+            let call = Call {
                 program: program.to_path_buf(),
                 args: args.to_vec(),
                 cwd: cwd.to_path_buf(),
                 env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
                 remove_prefixes: remove_prefixes.iter().map(|s| s.to_string()).collect(),
-            });
+                timeout,
+            };
+            if args.last().is_some_and(|a| a == "--version") {
+                self.versions.lock().unwrap().push(call);
+                return (self.version)();
+            }
+            self.calls.lock().unwrap().push(call);
             (self.run)(args)
         }
     }
@@ -903,17 +1042,38 @@ mod tests {
         Output { code: Some(code), stdout: vec![], stderr: stderr.as_bytes().to_vec() }
     }
 
+    fn says(stdout: &str) -> Output {
+        Output { code: Some(0), stdout: stdout.as_bytes().to_vec(), stderr: vec![] }
+    }
+
     /// Tools that are installed and succeed without touching anything.
     fn tools(installed: &[&'static str]) -> (FakeTools, Arc<Mutex<Vec<Call>>>) {
         tools_running(installed, |_| Ok(exit(0, "")))
     }
 
+    /// Installed tools whose cleans do `run`; `yarn --version` says Yarn 1.
     fn tools_running(
         installed: &[&'static str],
         run: impl Fn(&[String]) -> Result<Output, ProcError> + Send + Sync + 'static,
     ) -> (FakeTools, Arc<Mutex<Vec<Call>>>) {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        (FakeTools { installed: installed.to_vec(), run: Box::new(run), calls: calls.clone() }, calls)
+        let (t, calls, _) = tools_versioned(installed, || Ok(says("1.22.22\r\n")), run);
+        (t, calls)
+    }
+
+    fn tools_versioned(
+        installed: &[&'static str],
+        version: impl Fn() -> Result<Output, ProcError> + Send + Sync + 'static,
+        run: impl Fn(&[String]) -> Result<Output, ProcError> + Send + Sync + 'static,
+    ) -> (FakeTools, Calls, Calls) {
+        let (calls, versions): (Calls, Calls) = (Arc::default(), Arc::default());
+        let t = FakeTools {
+            installed: installed.to_vec(),
+            run: Box::new(run),
+            version: Box::new(version),
+            calls: calls.clone(),
+            versions: versions.clone(),
+        };
+        (t, calls, versions)
     }
 
     const ALL_TOOLS: &[&str] = &["npm", "pnpm", "yarn", "pip", "dotnet"];
@@ -1536,6 +1696,109 @@ mod tests {
         assert_eq!(source(&e, t, quiet()).clean(&c, false), CleanOutcome::Skipped { reason: "Not eligible".into() });
         assert!(calls.lock().unwrap().is_empty());
         assert!(root.join("Local").join("npm-cache").join("a.bin").exists());
+    }
+
+    #[test]
+    fn yarn_1_on_path_cleans_after_a_hardened_version_check() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local/Yarn/Cache/a.bin"), 10);
+        let (t, calls, versions) = tools_versioned(ALL_TOOLS, || Ok(says("1.22.22\r\n")), |_| Ok(exit(0, "")));
+        let src = source(&e, t, quiet());
+        let c = row(&detect(&src), "yarn").clone();
+        assert!(c.eligible, "{:?}", c.reason);
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Freed { .. }));
+        assert_eq!(calls.lock().unwrap().len(), 1, "the clean ran");
+        let versions = versions.lock().unwrap();
+        assert!(versions.len() >= 2, "checked at scan and again at clean");
+        for v in versions.iter() {
+            assert_eq!(v.program, PathBuf::from(r"C:\fake\yarn.cmd"));
+            // `--no-default-rc`: Yarn 1 would run a `yarn-path` named in `~\.yarnrc`.
+            assert_eq!(v.args, vec!["--no-default-rc", "--version"]);
+            assert_eq!(v.cwd, root.join("sys"), "runs from the Windows folder");
+            assert!(v.env.contains(&("NoDefaultCurrentDirectoryInExePath".into(), "1".into())));
+            assert!(v.env.contains(&("COREPACK_ENABLE_NETWORK".into(), "0".into())));
+            assert_eq!(v.remove_prefixes, vec!["NODE_", "npm_config_", "PNPM_", "YARN_", "COREPACK_"]);
+            assert_eq!(v.timeout, crate::proc::VERSION_TIMEOUT);
+        }
+        assert!(crate::proc::VERSION_TIMEOUT <= std::time::Duration::from_secs(15), "a short check");
+    }
+
+    type Answer = Box<dyn Fn() -> Result<Output, ProcError> + Send + Sync>;
+
+    #[test]
+    fn a_yarn_other_than_yarn_1_refuses_the_row_and_never_deletes() {
+        let rejects_flag = || {
+            Ok(Output {
+                code: Some(1),
+                stdout: b"Unknown Syntax Error: Unsupported option name (\"--no-default-rc\").\n\n$ yarn cache clean".to_vec(),
+                stderr: vec![],
+            })
+        };
+        let unsure = "Couldn't check which Yarn is on PATH";
+        let cases: Vec<(Answer, &str)> = vec![
+            (Box::new(|| Ok(says("4.18.0\n"))), "The yarn on PATH is Yarn 4, which doesn't use this cache"),
+            (Box::new(|| Ok(says("2.4.3"))), "The yarn on PATH is Yarn 2, which doesn't use this cache"),
+            (Box::new(rejects_flag), "The yarn on PATH is Yarn 2 or later, which doesn't use this cache"),
+            (Box::new(|| Ok(says(""))), unsure),
+            (Box::new(|| Ok(says("yarn"))), unsure),
+            (Box::new(|| Ok(says("1x"))), unsure),
+            (Box::new(|| Ok(exit(1, "boom"))), unsure),
+            (Box::new(|| Err(ProcError::TimedOut)), unsure),
+            (Box::new(|| Err(ProcError::Io(std::io::Error::other("no")))), unsure),
+        ];
+        for (answer, reason) in cases {
+            let (_t, root) = tmp();
+            let e = temp_env(&root);
+            write(&root.join("Local/Yarn/Cache/a.bin"), 50_000);
+            let yarn1 = scanned(&e, "yarn");
+            assert!(yarn1.eligible);
+            let (t, calls, _) = tools_versioned(ALL_TOOLS, answer, |_| Ok(exit(0, "")));
+            let src = source(&e, t, quiet());
+            // At scan: refused and never pre-ticked, even when big.
+            let mut c = row(&detect(&src), "yarn").clone();
+            assert!(!c.eligible, "{reason}");
+            assert_eq!(c.reason.as_deref(), Some(reason));
+            assert_eq!(c.note, None, "{reason}: not \"Cleaned with yarn\"");
+            c.size = Some(PRETICK_BYTES * 4);
+            defaults::apply_tick(&mut c, 0, 30);
+            assert!(!c.pre_ticked, "{reason}");
+            // At clean, a row scanned under Yarn 1 is checked again: skipped,
+            // nothing run, nothing deleted by hand.
+            assert_eq!(src.clean(&yarn1, false), CleanOutcome::Skipped { reason: reason.into() });
+            assert!(calls.lock().unwrap().is_empty(), "{reason}");
+            assert!(root.join("Local/Yarn/Cache/a.bin").exists(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn without_yarn_the_cache_is_still_deleted_by_hand() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local/Yarn/Cache/a.bin"), 10);
+        let (t, _, versions) = tools_versioned(&[], || Ok(says("4.18.0")), |_| Ok(exit(0, "")));
+        let src = source(&e, t, quiet());
+        let c = row(&detect(&src), "yarn").clone();
+        assert!(c.eligible, "{:?}", c.reason);
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Freed { .. }));
+        assert!(!root.join("Local/Yarn/Cache").exists());
+        assert!(versions.lock().unwrap().is_empty(), "nothing to ask");
+    }
+
+    #[test]
+    fn only_yarn_has_its_version_checked() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        write(&root.join("Local/npm-cache/a"), 10);
+        write(&root.join("Local/pnpm/store/a"), 10);
+        write(&root.join("Local/pip/Cache/a"), 10);
+        write(&root.join("me/.nuget/packages/a"), 10);
+        let (t, _, versions) = tools_versioned(ALL_TOOLS, || Ok(says("4.18.0")), |_| Ok(exit(0, "")));
+        let v = detect(&source(&e, t, quiet()));
+        for k in ["npm", "pnpm", "pip", "nuget"] {
+            assert!(row(&v, k).eligible, "{k}");
+        }
+        assert!(versions.lock().unwrap().is_empty());
     }
 
     #[test]

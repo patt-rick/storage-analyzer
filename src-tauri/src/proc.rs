@@ -249,6 +249,8 @@ fn wait_output_with(
 
 /// How long a cache-cleaning tool may run (spec: clean commands, 15 min).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long a tool may take to say which version it is.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Find `name` on `PATH`: in each folder in turn, `name.exe`, then
 /// `name.cmd`, then `name.bat` (npm, pnpm and yarn install `.cmd` shims).
@@ -355,11 +357,8 @@ fn is_batch(program: &Path) -> bool {
 /// stand in for npm, pnpm, yarn, pip and dotnet.
 pub trait Tools: Send + Sync {
     fn find(&self, name: &str) -> Option<PathBuf>;
-    /// Run `program` (a path from `find`) in `cwd` with `TOOL_TIMEOUT`, no
-    /// console window, every inherited variable starting with one of
-    /// `remove_prefixes` removed, then `env` set, and `PATH` cut down to the
-    /// entries `which` searches. Once the program exits, its status is the
-    /// result: a grandchild still holding its output is ended shortly after.
+    /// `run_for` with `TOOL_TIMEOUT` (tests).
+    #[cfg(test)]
     fn run(
         &self,
         program: &Path,
@@ -367,6 +366,23 @@ pub trait Tools: Send + Sync {
         cwd: &Path,
         env: &[(&str, &str)],
         remove_prefixes: &[&str],
+    ) -> Result<Output, ProcError> {
+        self.run_for(program, args, cwd, env, remove_prefixes, TOOL_TIMEOUT)
+    }
+    /// Run `program` (a path from `find`) in `cwd` for at most `timeout`
+    /// (`TOOL_TIMEOUT` for a clean, `VERSION_TIMEOUT` to ask its version), no
+    /// console window, every inherited variable starting with one of
+    /// `remove_prefixes` removed, then `env` set, and `PATH` cut down to the
+    /// entries `which` searches. Once the program exits, its status is the
+    /// result: a grandchild still holding its output is ended shortly after.
+    fn run_for(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &[(&str, &str)],
+        remove_prefixes: &[&str],
+        timeout: Duration,
     ) -> Result<Output, ProcError>;
 }
 
@@ -377,15 +393,16 @@ impl Tools for SystemTools {
         which(name)
     }
 
-    fn run(
+    fn run_for(
         &self,
         program: &Path,
         args: &[String],
         cwd: &Path,
         env: &[(&str, &str)],
         remove_prefixes: &[&str],
+        timeout: Duration,
     ) -> Result<Output, ProcError> {
-        run_tool(program, args, cwd, env, remove_prefixes, std::env::var_os("PATH").as_deref())
+        run_tool(program, args, cwd, env, remove_prefixes, std::env::var_os("PATH").as_deref(), timeout)
     }
 }
 
@@ -393,7 +410,7 @@ fn refuse(why: &str) -> ProcError {
     ProcError::Io(io::Error::new(io::ErrorKind::InvalidInput, why))
 }
 
-/// `SystemTools::run` with the inherited `PATH` passed in (`path_var`).
+/// `SystemTools::run_for` with the inherited `PATH` passed in (`path_var`).
 fn run_tool(
     program: &Path,
     args: &[String],
@@ -401,6 +418,7 @@ fn run_tool(
     env: &[(&str, &str)],
     remove_prefixes: &[&str],
     path_var: Option<&OsStr>,
+    timeout: Duration,
 ) -> Result<Output, ProcError> {
     // std (Rust >= 1.77) runs `.cmd`/`.bat` as `cmd.exe /e:ON /v:OFF /d /c`
     // (`/d`: no registry AutoRun) with escaped arguments: each is quoted,
@@ -431,7 +449,7 @@ fn run_tool(
     // survives the `NUGET_` family being cleared.
     let mut cmd = command(OsStr::new(p), args, Some(cwd), env, &remove);
     cmd.env("PATH", tool_path(path_var));
-    wait_output(cmd, TOOL_TIMEOUT, AfterExit::StatusOnly)
+    wait_output(cmd, timeout, AfterExit::StatusOnly)
 }
 
 #[cfg(test)]
@@ -498,6 +516,17 @@ mod tests {
         let out = String::from_utf8_lossy(&o.stdout).to_lowercase();
         assert!(out.contains("[a b]"), "{out}");
         assert!(out.contains(&root.to_string_lossy().to_lowercase()), "cwd: {out}");
+    }
+
+    #[test]
+    fn a_tool_run_keeps_to_its_time_limit() {
+        let (_t, root) = tmp();
+        let shim = root.join("shim.cmd");
+        fs::write(&shim, "@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
+        let t = Instant::now();
+        let r = SystemTools.run_for(&shim, &[], &root, &[], &[], Duration::from_secs(1));
+        assert!(matches!(r, Err(ProcError::TimedOut)), "{:?}", r.as_ref().map(|o| o.code));
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
     }
 
     #[test]
@@ -764,7 +793,7 @@ mod tests {
             ok.clone(),
         ])
         .unwrap();
-        let o = run_tool(&shim, &[], &root, &[], &[], Some(&path)).unwrap();
+        let o = run_tool(&shim, &[], &root, &[], &[], Some(&path), TOOL_TIMEOUT).unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
         assert!(out.contains(&format!("[{}]", ok.display())), "{out}");
     }

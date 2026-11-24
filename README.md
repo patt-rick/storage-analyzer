@@ -32,6 +32,11 @@ are the only places looked at; overrides such as `CARGO_HOME` or
 | pip cache | `%LOCALAPPDATA%\pip\Cache` | `pip --isolated cache purge --cache-dir <folder>` |
 | NuGet packages | `%USERPROFILE%\.nuget\packages` | `dotnet nuget locals global-packages --clear` with `NUGET_PACKAGES=<folder>` |
 
+Only Yarn 1 uses `Yarn\Cache`. If a `yarn` is found, Sweep first asks it for its
+version (from the Windows folder, with the same settings as a clean); unless it
+says Yarn 1, the row can't be selected and nothing is deleted, by hand or
+otherwise. It asks again just before cleaning.
+
 If npm, Yarn, pip or dotnet isn't installed, Sweep deletes the folder itself.
 pnpm has no such fallback: the store is listed but can't be selected (pnpm isn't
 installed; Sweep never deletes it by hand). When Sweep deletes a cache itself it
