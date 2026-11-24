@@ -1,6 +1,7 @@
 //! Scan pipeline: walk → assess each candidate → size them all. Reports through
 //! a `ScanSink` so the Tauri layer can stream events and tests can collect.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,7 +80,13 @@ pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> 
     let git = GitCache::default();
     let stats = WalkStats::default();
     let found = Mutex::new(Vec::new());
+    // Overlapping roots (`C:` and `C:`) reach the same folder twice:
+    // the first one wins, before any event goes out.
+    let ids = Mutex::new(HashSet::new());
     find_candidates(&input.roots, &input.skip, cancel, &stats, &|f: Found| {
+        if !ids.lock().unwrap().insert(f.path.to_string_lossy().into_owned()) {
+            return;
+        }
         let c = build_candidate(&f.path, &input.skip, &git, input.now, input.age_days);
         sink.found(&c);
         found.lock().unwrap().push(c);
@@ -261,6 +268,26 @@ mod tests {
         assert!(c.eligible, "eligibility is left as is");
         assert!(!c.pre_ticked);
         assert_eq!(c.tick_reason.as_deref(), Some("Not fully checked (scan cancelled)"));
+    }
+
+    #[test]
+    fn overlapping_roots_report_each_candidate_once() {
+        let (_t, root) = tmp();
+        write(&root.join("a/b/p/package.json"), 2);
+        write(&root.join("a/b/p/node_modules/x.bin"), 10);
+        let sink = VecSink::default();
+        let inp = ScanInput {
+            roots: vec![root.join("a"), root.join("a/b"), root.join("a")],
+            ..input(&root)
+        };
+        let r = run_scan(&inp, &AtomicBool::new(false), &sink);
+        assert_eq!(r.candidates.len(), 1);
+        let id = &r.candidates[0].id;
+        let found = sink.found.lock().unwrap();
+        assert_eq!(found.iter().filter(|f| *f == id).count(), 1, "found once: {found:?}");
+        assert_eq!(found.len(), 1);
+        let sized = sink.sized.lock().unwrap();
+        assert_eq!(sized.len(), 1, "sized once: {sized:?}");
     }
 
     #[test]

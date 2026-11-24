@@ -129,6 +129,28 @@ pub async fn get_results(state: State<'_, Arc<AppState>>) -> Result<Option<ScanR
 }
 
 impl AppState {
+    /// The stored candidates for `ids` from scan `scan_id`, each once.
+    fn select(&self, scan_id: &str, ids: Vec<String>) -> Result<Vec<Candidate>, String> {
+        let wanted: HashSet<String> = ids.into_iter().collect();
+        let last = self.last.lock().unwrap();
+        let r = last.as_ref().ok_or("No scan yet")?;
+        if r.scan_id != scan_id {
+            return Err("These results are out of date. Rescan first.".into());
+        }
+        // A scan saved before roots were de-duplicated may list a folder twice.
+        let mut taken = HashSet::new();
+        let cands: Vec<Candidate> = r
+            .candidates
+            .iter()
+            .filter(|c| wanted.contains(&c.id) && taken.insert(c.id.as_str()))
+            .cloned()
+            .collect();
+        if cands.len() != wanted.len() {
+            return Err("Some items are not in the current scan. Rescan first.".into());
+        }
+        Ok(cands)
+    }
+
     fn results(&self) -> Option<ScanResult> {
         let mut r = {
             let mut last = self.last.lock().unwrap();
@@ -137,6 +159,9 @@ impl AppState {
             }
             last.clone()?
         };
+        // A scan saved before roots were de-duplicated may list a folder twice.
+        let mut ids = HashSet::new();
+        r.candidates.retain(|c| ids.insert(c.id.clone()));
         let settings = self.store.load_settings();
         let skip = SkipSet::new(
             settings.path_exclusions.iter().map(PathBuf::from),
@@ -211,18 +236,7 @@ pub async fn clean(
     // the check below and the clean.
     st.claim(Busy::Cleaning)?;
     let idle = IdleOnDrop(st.clone());
-    let wanted: HashSet<String> = ids.into_iter().collect();
-    let cands: Vec<Candidate> = {
-        let last = st.last.lock().unwrap();
-        let r = last.as_ref().ok_or("No scan yet")?;
-        if r.scan_id != scan_id {
-            return Err("These results are out of date. Rescan first.".into());
-        }
-        r.candidates.iter().filter(|c| wanted.contains(&c.id)).cloned().collect()
-    };
-    if cands.len() != wanted.len() {
-        return Err("Some items are not in the current scan. Rescan first.".into());
-    }
+    let cands = st.select(&scan_id, ids)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _idle = idle;
         let settings = st.store.load_settings();
@@ -273,4 +287,72 @@ pub async fn clean(
     })
     .await
     .map_err(|e| format!("clean task failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::CleanOutcome;
+    use crate::testutil::{tmp, write};
+
+    fn state_with(r: ScanResult) -> (tempfile::TempDir, AppState) {
+        let t = tempfile::tempdir().unwrap();
+        let st = AppState::new(Store::new(t.path().to_path_buf()));
+        *st.last.lock().unwrap() = Some(r);
+        (t, st)
+    }
+
+    fn scan(roots: Vec<PathBuf>) -> ScanResult {
+        let input = ScanInput {
+            scan_id: "s1".into(),
+            roots,
+            skip: SkipSet::new(Vec::<PathBuf>::new(), &[], None),
+            age_days: 30,
+            now: now_secs(),
+        };
+        struct NoSink;
+        impl ScanSink for NoSink {
+            fn found(&self, _: &Candidate) {}
+            fn sized(&self, _: &str, _: u64, _: Option<&str>) {}
+        }
+        sweep::run_scan(&input, &AtomicBool::new(false), &NoSink)
+    }
+
+    #[test]
+    fn nested_roots_candidate_can_be_cleaned() {
+        let (_t, root) = tmp();
+        write(&root.join("a/b/p/package.json"), 2);
+        write(&root.join("a/b/p/node_modules/x.bin"), 10);
+        let r = scan(vec![root.join("a"), root.join("a/b")]);
+        assert_eq!(r.candidates.len(), 1);
+        let id = r.candidates[0].id.clone();
+        let (_s, st) = state_with(r);
+        let cands = st.select("s1", vec![id.clone()]).unwrap();
+        assert_eq!(cands.len(), 1);
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &[], None);
+        let out = clean::run_clean(&cands, &skip, true, &|_| {});
+        assert!(matches!(out[0].outcome, CleanOutcome::DryRun { .. }), "{:?}", out[0].outcome);
+    }
+
+    #[test]
+    fn duplicate_stored_candidates_are_selected_once() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/x.bin"), 10);
+        let mut r = scan(vec![root.clone()]);
+        let dup = r.candidates[0].clone();
+        r.candidates.push(dup);
+        let id = r.candidates[0].id.clone();
+        let (_s, st) = state_with(r);
+        let cands = st.select("s1", vec![id.clone(), id]).unwrap();
+        assert_eq!(cands.len(), 1);
+    }
+
+    #[test]
+    fn unknown_id_or_stale_scan_is_refused() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        assert!(st.select("s1", vec!["nope".into()]).is_err());
+        assert!(st.select("old", vec![]).is_err());
+    }
 }
