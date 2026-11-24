@@ -4,11 +4,43 @@ A Windows app that finds everything your dev projects can rebuild (`node_modules
 `target`, `.next`, `dist`, `build`, `.gradle`, `__pycache__`, `.venv`) and gives
 the space back in one click.
 
+It also finds the global caches of npm, pnpm, Yarn, Cargo, Gradle, pip and NuGet
+and cleans them with the tool's own command where there is one.
+
 ## Clean tab
 
 Scan your project folders, review the candidates (sizes count hard links once),
 tick what you want gone and confirm. Safe, clearly-rebuildable items are
 pre-ticked; every other row says why it isn't.
+
+## Global caches
+
+Listed in the Clean tab under **Global caches**, whatever folders you scan. A
+cache is listed only if its folder exists. `%LOCALAPPDATA%` and `%USERPROFILE%`
+are the only places looked at; overrides such as `CARGO_HOME` or
+`npm_config_cache` are not followed.
+
+| Cache | Folder | How it is cleaned |
+|---|---|---|
+| npm cache | `%LOCALAPPDATA%\npm-cache` | `npm cache clean --force --cache <folder>` |
+| pnpm store | `%LOCALAPPDATA%\pnpm\store` | `pnpm store prune --store-dir <folder>` |
+| Yarn cache (Yarn 1) | `%LOCALAPPDATA%\Yarn\Cache` | `yarn --no-default-rc cache clean --cache-folder <folder>` |
+| Cargo registry cache | `%USERPROFILE%\.cargo\registry\cache` | Sweep deletes it |
+| Cargo registry sources | `%USERPROFILE%\.cargo\registry\src` | Sweep deletes it |
+| Cargo git checkouts | `%USERPROFILE%\.cargo\git\checkouts` | Sweep deletes it |
+| Gradle caches | `%USERPROFILE%\.gradle\caches` | Sweep deletes it |
+| pip cache | `%LOCALAPPDATA%\pip\Cache` | `pip --isolated cache purge --cache-dir <folder>` |
+| NuGet packages | `%USERPROFILE%\.nuget\packages` | `dotnet nuget locals global-packages --clear` with `NUGET_PACKAGES=<folder>` |
+
+If npm, Yarn, pip or dotnet isn't installed, Sweep deletes the folder itself.
+pnpm has no such fallback: without pnpm the store isn't offered. When Sweep
+deletes a cache itself it first renames the folder aside, so a delete that
+stops part-way never leaves a half-deleted cache the tool would trust; the
+reason names any leftover `*.sweep-deleting-*` folder for you to remove.
+
+Caches over 1 GB are pre-ticked, except the pnpm store: pruning frees only the
+packages no project uses, so its size overstates what a clean frees. Caches are
+cleaned one at a time, after project folders.
 
 ## Safety
 
@@ -26,8 +58,23 @@ inside is tracked, but never pre-ticked. So are repositories with submodules,
 and repositories whose config points git at a network path or another config
 file, which Sweep doesn't read at all (their folders aren't offered).
 
+Caches are only ever looked for at their fixed locations under `%LOCALAPPDATA%`
+and `%USERPROFILE%` (never on a network path). Each tool is told exactly which
+folder to clean, runs from the Windows folder so no project's config can reach
+it, and runs without inherited variables that could change what it does. If the
+tool fails, nothing is deleted by hand. The pnpm store is never deleted, only
+pruned. Cargo and Gradle caches are skipped while Cargo or a Gradle daemon is
+running. A cache tool already running when you press Stop finishes first (at
+most 15 minutes).
+
+A cache with a git repository or an unreadable folder inside isn't offered
+(Cargo's git checkouts may hold repositories), nor is one a tool cleans that
+contains a link. Your path and name exclusions apply to caches too. Every check
+runs again just before cleaning.
+
 Deletes are permanent (not sent to the Recycle Bin). Turn on **Dry run** in
-Settings to see what would be deleted without deleting anything.
+Settings to see what would be deleted without deleting anything; no cache tool
+runs either.
 
 Settings are stored in `%APPDATA%\Sweep`.
 
