@@ -17,7 +17,7 @@ impl Marker {
             Marker::Prefix(p) => l.starts_with(&p.to_ascii_lowercase()),
             Marker::Ext(e) => l
                 .rsplit_once('.')
-                .is_some_and(|(stem, x)| !stem.is_empty() && x == *e),
+                .is_some_and(|(stem, x)| !stem.is_empty() && x.eq_ignore_ascii_case(e)),
         }
     }
 }
@@ -109,6 +109,8 @@ mod tests {
         assert!(rule_for("dist").unwrap().marker_present(["vite.config.ts"]));
         assert!(rule_for("build").unwrap().marker_present(["settings.gradle.kts"]));
         assert!(rule_for("__pycache__").unwrap().marker_present(["app.py"]));
+        assert!(rule_for("__pycache__").unwrap().marker_present(["APP.PY"]));
+        assert!(Marker::Ext("PY").matches("app.py"));
         assert!(!rule_for("__pycache__").unwrap().marker_present([".py", "py"]));
     }
 
