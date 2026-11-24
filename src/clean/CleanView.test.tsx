@@ -225,7 +225,7 @@ test("a dry run's note is shown next to the item it is about", async () => {
     { id: "cache:npm", outcome: { status: "dryRun", bytes: 1000 } },
   ]);
   expect(s.textContent).toContain("pnpm store: A prune frees only what no project uses");
-  expect(s.textContent).not.toContain("npm cache:");
+  expect(s.textContent).not.toContain("npm cache");
 });
 
 test("a real clean that freed nothing does not claim to be a dry run or a success", async () => {

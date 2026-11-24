@@ -12,7 +12,10 @@ interface Props {
   onCancel: () => void;
 }
 
-/** Caches Sweep deletes itself (no tool cleans them): Cargo's and Gradle's. */
+/**
+ * Caches Sweep deletes itself (no tool cleans them): Cargo's and Gradle's.
+ * Mirrors the `tool: None` rows of `CACHES` in src-tauri/src/sources/caches.rs.
+ */
 const deletedByHand = (c: Candidate) => c.id.startsWith("cache:cargo-") || c.id === "cache:gradle";
 
 export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {

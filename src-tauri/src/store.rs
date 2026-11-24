@@ -203,11 +203,16 @@ fn briefly_busy(e: &io::Error) -> bool {
 }
 
 /// Rename `tmp` over `path`, retrying briefly while the target is busy.
+/// The lock is held per attempt, never while waiting, so one refused save
+/// doesn't stall the others.
 fn replace_file(tmp: &Path, path: &Path) -> io::Result<()> {
-    let _g = RENAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut tries = 1;
     loop {
-        match fs::rename(tmp, path) {
+        let renamed = {
+            let _g = RENAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            fs::rename(tmp, path)
+        };
+        match renamed {
             Err(e) if briefly_busy(&e) && tries < RENAME_TRIES => {
                 tries += 1;
                 std::thread::sleep(RENAME_PAUSE);
@@ -413,6 +418,18 @@ mod tests {
         release.join().unwrap();
         saved.unwrap();
         assert_eq!(s.load_settings().unwrap().age_days, 7);
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "no stray temp files");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_onto_a_file_held_for_good_fails_and_leaves_no_temp_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        s.save_settings(&Settings::default()).unwrap();
+        let _held = OpenOptions::new().read(true).share_mode(0).open(t.path().join("settings.json")).unwrap();
+        assert!(s.save_settings(&Settings { age_days: 7, ..Default::default() }).is_err());
         assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1, "no stray temp files");
     }
 

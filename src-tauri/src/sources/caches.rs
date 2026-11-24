@@ -135,7 +135,7 @@ pub const CACHES: &[CacheSpec] = &[
         busy: Busy::Never,
         git_inside_ok: false,
         pre_tick: false,
-        dry_run_note: Some("A prune frees only what no project uses, which may be much less than this"),
+        dry_run_note: Some("A prune frees only what no project uses, which may be much less than the store's size"),
     },
     CacheSpec {
         key: "yarn",
