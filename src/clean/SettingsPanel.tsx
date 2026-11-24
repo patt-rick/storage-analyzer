@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, type Settings } from "../api";
+
+const lines = (t: string) =>
+  t
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) => void }) {
+  const [s, setS] = useState<Settings | null>(null);
+  const [names, setNames] = useState("");
+  const [paths, setPaths] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void api.getSettings().then(
+      (v) => {
+        setS(v);
+        setNames(v.nameExclusions.join("\n"));
+        setPaths(v.pathExclusions.join("\n"));
+      },
+      (e) => setError(String(e)),
+    );
+  }, []);
+
+  if (!s) {
+    if (!error) return null;
+    return (
+      <div className="modal-backdrop">
+        <div className="modal" role="dialog" aria-label="Settings">
+          <h2>Settings</h2>
+          <div className="error">{error}</div>
+          <div className="modal-actions">
+            <button onClick={() => onClose(null)}>Close</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  async function addRoot() {
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir === "string" && s) setS({ ...s, roots: [...s.roots, dir] });
+  }
+
+  async function save() {
+    if (!s) return;
+    const next: Settings = { ...s, nameExclusions: lines(names), pathExclusions: lines(paths) };
+    try {
+      await api.setSettings(next);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
+    onClose(next);
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal" role="dialog" aria-label="Settings">
+        <h2>Settings</h2>
+        {error && <div className="error">{error}</div>}
+        <label>Folders to scan</label>
+        <ul className="roots">
+          {s.roots.map((r) => (
+            <li key={r}>
+              <span>{r}</span>
+              <button onClick={() => setS({ ...s, roots: s.roots.filter((x) => x !== r) })}>Remove</button>
+            </li>
+          ))}
+        </ul>
+        <button onClick={() => void addRoot().catch((e) => setError(String(e)))}>Add folder…</button>{" "}
+        <button
+          onClick={() =>
+            void api.listDrives().then(
+              (ds) => setS({ ...s, roots: [...new Set([...s.roots, ...ds.map((d) => d.name)])] }),
+              (e) => setError(String(e)),
+            )
+          }
+        >
+          Add all drives
+        </button>
+        <label htmlFor="age">Pre-tick projects untouched for (days)</label>
+        <input
+          id="age"
+          type="number"
+          min={1}
+          value={s.ageDays}
+          onChange={(e) => setS({ ...s, ageDays: Math.max(1, Number(e.target.value) || 1) })}
+        />
+        <label htmlFor="names">Never sweep folders named (one per line, * and ? allowed)</label>
+        <textarea id="names" value={names} onChange={(e) => setNames(e.target.value)} />
+        <label htmlFor="paths">Never sweep anything under these paths (one per line)</label>
+        <textarea id="paths" value={paths} onChange={(e) => setPaths(e.target.value)} />
+        <label>
+          <input type="checkbox" checked={s.dryRun} onChange={(e) => setS({ ...s, dryRun: e.target.checked })} /> Dry
+          run: log what would be deleted, delete nothing
+        </label>
+        <div className="modal-actions">
+          <button onClick={() => onClose(null)}>Cancel</button>
+          <button className="primary" onClick={() => void save()}>
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

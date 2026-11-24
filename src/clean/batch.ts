@@ -34,6 +34,7 @@ export function createBatcher<T>(apply: (items: T[]) => void, ms: number): Batch
   };
 }
 
+// Drops updates for ids not yet seen: relies on found-before-sized, and the scan-done reload fixes any gap.
 export function applySized(r: ScanResult, updates: CandidateSized[]): ScanResult {
   const byId = new Map(updates.map((u) => [u.id, u]));
   return {
