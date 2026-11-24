@@ -135,13 +135,18 @@ fn safe_cwd() -> Result<&'static Path, String> {
 /// A path form git would open over the network: two leading separators
 /// (`\\host\share`, `//host/share`, `\\?\UNC\...`, `\\.\...`), or a `\\?\`
 /// anywhere. Leading whitespace and git's `:(optional)` prefix (2.52+,
-/// stripped before the path is opened) are ignored.
+/// stripped before the path is opened) are ignored. Any `%(...)` placeholder
+/// counts too: git expands `%(prefix)/` and uses an absolute remainder as is
+/// (`%(prefix)///host/share` opens `//host/share`).
 fn is_network_path(v: &str) -> bool {
     let v = v.trim_start();
     let v = v.strip_prefix(":(optional)").unwrap_or(v).trim_start();
     let sep = |c: Option<char>| matches!(c, Some('\\' | '/'));
     let mut c = v.chars();
-    (sep(c.next()) && sep(c.next())) || v.contains(r"\\?\") || v.contains("//?/")
+    v.starts_with("%(")
+        || (sep(c.next()) && sep(c.next()))
+        || v.contains(r"\\?\")
+        || v.contains("//?/")
 }
 
 /// Largest pointer file (`.git` file, `commondir`) read; larger is refused.
@@ -1053,7 +1058,7 @@ mod tests {
 
     #[test]
     fn network_path_forms_are_recognised() {
-        for v in [r"\\host\s\x", "//host/s/x", r"\/host/s", r"\\?\UNC\host\s", r"\\.\UNC\host\s", r"x\\?\UNC\h\s", " \\\\host\\s", r":(optional)\\host\s", ":(optional) //host/s"] {
+        for v in [r"\\host\s\x", "//host/s/x", r"\/host/s", r"\\?\UNC\host\s", r"\\.\UNC\host\s", r"x\\?\UNC\h\s", " \\\\host\\s", r":(optional)\\host\s", ":(optional) //host/s", "%(prefix)///host/s", r"%(prefix)/\\host\s", ":(optional)%(prefix)///host/s"] {
             assert!(is_network_path(v), "{v}");
         }
         for v in [r"C:\x", "/c/x", r"\x\y", "x", "https://example.com/x", r"..\x", ""] {
@@ -1079,6 +1084,17 @@ mod tests {
             refused(&r.join("dist"));
             assert_eq!(repo_info(&r).badge, GitBadge::Unknown, "{k}");
         }
+    }
+
+    #[test]
+    fn a_prefix_path_cannot_reach_a_network_share() {
+        // git expands `%(prefix)/` and uses an absolute remainder as is:
+        // `%(prefix)///host/share` opens `//host/share` over SMB.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        run_git(&r, &["config", "core.excludesFile", "%(prefix)///localhost/sweep-no-such-share/x"]);
+        refused(&r.join("dist"));
+        assert_eq!(repo_info(&r).badge, GitBadge::Unknown);
     }
 
     #[test]
