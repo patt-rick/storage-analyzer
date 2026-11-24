@@ -1,13 +1,15 @@
 //! Git questions about a candidate, answered conservatively: any doubt is an error.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::proc::{self, Output, ProcError};
+use crate::sources::project::try_norm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,28 +28,36 @@ pub struct RepoInfo {
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const ENV: &[(&str, &str)] = &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")];
-/// Inherited variables that would point git at a different repo than the
-/// folder's own, change how pathspecs match (`GIT_LITERAL_PATHSPECS=1` makes
-/// `:(icase)dist` match nothing, so tracked files look untracked), or inject
-/// config: always removed.
-const REMOVE_ENV: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_COMMON_DIR",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-    "GIT_LITERAL_PATHSPECS",
-    "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
-    "GIT_ICASE_PATHSPECS",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-];
+/// Is `name` a git variable (`GIT_` prefix, any case)?
+fn is_git_var(name: &OsStr) -> bool {
+    name.to_string_lossy()
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("GIT_"))
+}
 
+/// Every inherited `GIT_*` variable is removed before `ENV` is applied: such
+/// variables can point git at another repo (`GIT_DIR`), change how pathspecs
+/// match (`GIT_LITERAL_PATHSPECS=1` makes tracked files look untracked) or
+/// inject config. Removing all of them, not a hand-written list, means a
+/// variable nobody thought of can't change the answer. A git variable whose
+/// name isn't valid Unicode can't be removed by name: an error.
 fn git(cwd: &Path, args: &[&str]) -> Result<Output, ProcError> {
-    proc::run("git", args, Some(cwd), ENV, REMOVE_ENV, TIMEOUT)
+    let mut remove: Vec<String> = Vec::new();
+    for (k, _) in std::env::vars_os() {
+        if is_git_var(&k) {
+            match k.into_string() {
+                Ok(s) => remove.push(s),
+                Err(k) => {
+                    return Err(ProcError::Io(std::io::Error::other(format!(
+                        "can't clear environment variable {}",
+                        k.to_string_lossy()
+                    ))))
+                }
+            }
+        }
+    }
+    let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+    proc::run("git", args, Some(cwd), ENV, &remove, TIMEOUT)
 }
 
 fn stderr(o: &Output) -> String {
@@ -78,11 +88,43 @@ pub fn toplevel(dir: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// Does git track any file inside `parent/name`? Case-insensitive pathspec, so a
-/// folder renamed only in case can't hide tracked files.
-pub fn tracks_anything(parent: &Path, name: &str) -> Result<bool, String> {
-    let spec = format!(":(icase){name}");
-    match git(parent, &["ls-files", "-z", "--", &spec]) {
+/// `path` relative to `top`, `/`-separated, judged on normalized paths with a
+/// case-insensitive prefix. Not strictly inside `top`, or not expressible as
+/// a pathspec, is an `Err`.
+fn rel_to_top(top: &Path, path: &Path) -> Result<String, String> {
+    let t = try_norm(top).map_err(|e| format!("repository can't be read: {e}"))?;
+    let p = try_norm(path).map_err(|e| format!("folder can't be read: {e}"))?;
+    let t: Vec<Component> = t.components().collect();
+    let p: Vec<Component> = p.components().collect();
+    let same = |a: &Component, b: &Component| {
+        a.as_os_str().to_string_lossy().to_lowercase()
+            == b.as_os_str().to_string_lossy().to_lowercase()
+    };
+    if p.len() <= t.len() || !t.iter().zip(&p).all(|(a, b)| same(a, b)) {
+        return Err("folder is not inside its repository".into());
+    }
+    let mut parts = Vec::new();
+    for c in &p[t.len()..] {
+        match c {
+            Component::Normal(s) => match s.to_str() {
+                Some(s) => parts.push(s),
+                None => return Err("folder name is not valid Unicode".into()),
+            },
+            _ => return Err("folder path is not plain".into()),
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Does git track any file inside `path`, in the repository whose top level is
+/// `top`? Run from the top level with a whole-path, case-insensitive pathspec:
+/// a pathspec relative to a subfolder cwd matches that cwd's prefix
+/// case-sensitively, so an ancestor renamed only in case (`Web` -> `web`)
+/// would hide tracked files.
+pub fn tracks_anything(top: &Path, path: &Path) -> Result<bool, String> {
+    let rel = rel_to_top(top, path)?;
+    let spec = format!(":(top,icase){rel}");
+    match git(top, &["ls-files", "-z", "--", &spec]) {
         Ok(o) if o.code == Some(0) => Ok(!o.stdout.is_empty()),
         Ok(o) => Err(format!("git ls-files failed: {}", stderr(&o))),
         Err(e) => Err(format!("git failed: {e}")),
@@ -138,7 +180,7 @@ mod tests {
         git_repo(&r);
         write(&r.join("dist/app.js"), 10);
         commit_all(&r);
-        assert_eq!(tracks_anything(&r, "dist"), Ok(true));
+        assert_eq!(tracks_anything(&r, &r.join("dist")), Ok(true));
     }
 
     #[test]
@@ -149,7 +191,7 @@ mod tests {
         fs::write(r.join(".gitignore"), "dist/\n").unwrap();
         commit_all(&r);
         write(&r.join("dist/app.js"), 10);
-        assert_eq!(tracks_anything(&r, "dist"), Ok(false));
+        assert_eq!(tracks_anything(&r, &r.join("dist")), Ok(false));
     }
 
     #[test]
@@ -161,7 +203,7 @@ mod tests {
         write(&r.join("dist/keep.txt"), 10);
         run_git(&r, &["add", "-f", "dist/keep.txt"]);
         commit_all(&r);
-        assert_eq!(tracks_anything(&r, "dist"), Ok(true));
+        assert_eq!(tracks_anything(&r, &r.join("dist")), Ok(true));
     }
 
     #[test]
@@ -171,7 +213,7 @@ mod tests {
         git_repo(&r);
         write(&r.join("dist/app.js"), 10);
         commit_all(&r);
-        assert_eq!(tracks_anything(&r, "DIST"), Ok(true));
+        assert_eq!(tracks_anything(&r, &r.join("DIST")), Ok(true));
     }
 
     #[test]
@@ -185,7 +227,7 @@ mod tests {
         git_repo(&inner);
         write(&inner.join("dist/app.js"), 10);
         commit_all(&inner);
-        assert_eq!(tracks_anything(&inner, "dist"), Ok(true));
+        assert_eq!(tracks_anything(&inner, &inner.join("dist")), Ok(true));
         let top = toplevel(&inner).unwrap().unwrap();
         assert!(top.ends_with("inner"));
     }
@@ -221,7 +263,7 @@ mod tests {
         const K: &str = "GIT_LITERAL_PATHSPECS";
         let prev = std::env::var_os(K);
         std::env::set_var(K, "1");
-        let got = tracks_anything(&r, "dist");
+        let got = tracks_anything(&r, &r.join("dist"));
         match prev {
             Some(v) => std::env::set_var(K, v),
             None => std::env::remove_var(K),
@@ -241,5 +283,65 @@ mod tests {
         assert!(info.last_commit.unwrap() > 1_600_000_000);
         write(&r.join("new.txt"), 1);
         assert_eq!(repo_info(&r).badge, GitBadge::Dirty);
+    }
+
+    #[test]
+    fn case_only_rename_of_an_ancestor_cannot_hide_tracked_files() {
+        // Index holds `Web/dist/x`; on disk the folder is now `web`.
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("Web/dist/x"), 10);
+        commit_all(&r);
+        // Case-only renames need a detour on NTFS.
+        fs::rename(r.join("Web"), r.join("tmp-rename")).unwrap();
+        fs::rename(r.join("tmp-rename"), r.join("web")).unwrap();
+        assert_eq!(tracks_anything(&r, &r.join("web/dist")), Ok(true));
+    }
+
+    #[test]
+    fn any_inherited_git_variable_is_stripped() {
+        // A variable not on any hand-written list: a bad global config file
+        // would make git fail (or worse, change what it answers).
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("dist/a"), 10);
+        commit_all(&r);
+        let bad = root.join("bad.gitconfig");
+        fs::write(&bad, "this is [not config\n").unwrap();
+        // Only this test sets this variable; restore whatever was there.
+        const K: &str = "GIT_CONFIG_GLOBAL";
+        let prev = std::env::var_os(K);
+        std::env::set_var(K, &bad);
+        let got = tracks_anything(&r, &r.join("dist"));
+        match prev {
+            Some(v) => std::env::set_var(K, v),
+            None => std::env::remove_var(K),
+        }
+        assert_eq!(got, Ok(true));
+    }
+
+    #[test]
+    fn folder_outside_the_repo_is_an_error() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("a"), 1);
+        commit_all(&r);
+        write(&root.join("other/x"), 1);
+        assert!(tracks_anything(&r, &root.join("other")).is_err());
+        assert!(tracks_anything(&r, &r).is_err());
+        assert!(tracks_anything(&r, &r.join("missing")).is_err());
+    }
+
+    #[test]
+    fn git_variables_are_recognized_in_any_case() {
+        for k in ["GIT_DIR", "git_dir", "Git_Anything_New", "GIT_"] {
+            assert!(is_git_var(OsStr::new(k)), "{k}");
+        }
+        for k in ["GIT", "MYGIT_DIR", "PATH", "", "GI"] {
+            assert!(!is_git_var(OsStr::new(k)), "{k}");
+        }
     }
 }

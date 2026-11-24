@@ -104,7 +104,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
         return Assessment { eligible: Ok(()), badge: GitBadge::NoGit, last_commit: None };
     };
     let info = git_cache.repo_info(&top);
-    let eligible = match git::tracks_anything(parent, &name) {
+    let eligible = match git::tracks_anything(&top, path) {
         Ok(false) => Ok(()),
         Ok(true) => Err("Git tracks files in this folder".to_string()),
         Err(e) => Err(format!("Git check failed: {e}")),
@@ -331,5 +331,19 @@ mod tests {
         write(&root.join("p/package.json"), 2);
         let a = assess(&root.join("p/node_modules"), &none(), &GitCache::default());
         assert!(a.eligible.is_err());
+    }
+
+    #[test]
+    fn case_only_rename_of_an_ancestor_is_not_eligible() {
+        let (_t, root) = tmp();
+        let r = root.join("r");
+        git_repo(&r);
+        write(&r.join("Web/package.json"), 2);
+        write(&r.join("Web/dist/app.js"), 2);
+        commit_all(&r);
+        fs::rename(r.join("Web"), r.join("tmp-rename")).unwrap();
+        fs::rename(r.join("tmp-rename"), r.join("web")).unwrap();
+        let a = assess(&r.join("web/dist"), &none(), &GitCache::default());
+        assert!(a.eligible.unwrap_err().contains("tracks"));
     }
 }
