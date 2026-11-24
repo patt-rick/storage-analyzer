@@ -11,6 +11,7 @@ mod testutil;
 mod queries;
 mod rules;
 mod scan;
+mod sources;
 
 use commands::SharedScan;
 

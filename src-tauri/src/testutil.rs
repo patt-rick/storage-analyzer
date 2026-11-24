@@ -61,11 +61,10 @@ pub fn commit_all(dir: &Path) {
     git(dir, &["commit", "-q", "--no-verify", "-m", "c"]);
 }
 
-/// A temp dir plus its normalized (long-name, no `\\?\`) path (once Task 6 lands
-/// norm; until then the raw temp path). Use the path, never `TempDir::path()`,
-/// so 8.3 short temp paths can't skew comparisons.
+/// A temp dir plus its normalized (long-name, no `\?\`) path. Use the path,
+/// never `TempDir::path()`, so 8.3 short temp paths can't skew comparisons.
 pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
     let t = tempfile::tempdir().unwrap();
-    let p = t.path().to_path_buf(); // Task 6: switch to crate::sources::project::norm(t.path())
+    let p = crate::sources::project::norm(t.path());
     (t, p)
 }

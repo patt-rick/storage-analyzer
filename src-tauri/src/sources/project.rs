@@ -1,0 +1,328 @@
+//! Project-folder walker: finds rule folders with a marker beside them and
+//! never descends into them, into links, or into protected/tool areas.
+
+use std::fs;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use rayon::prelude::*;
+
+use crate::exclude::Excluder;
+use crate::platform::{self, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
+use crate::rules::{self, Rule};
+
+/// Canonical long-name form without the `\\?\` prefix: resolves 8.3 short
+/// names, `subst`/mapped drives, case and `/`. A path that can't be resolved
+/// (e.g. doesn't exist) is returned unchanged.
+pub fn norm(p: &Path) -> PathBuf {
+    let Ok(c) = fs::canonicalize(p) else { return p.to_path_buf() };
+    let s = c.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        c
+    }
+}
+
+/// Lowercased, backslash-separated, trailing-backslash key for prefix tests.
+/// Callers pass normalized paths (`norm`), or paths built from one by `join`.
+fn key(p: &Path) -> String {
+    let mut s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    if !s.ends_with('\\') {
+        s.push('\\');
+    }
+    s
+}
+
+/// Everything the walker and safety checks must stay out of.
+pub struct SkipSet {
+    prefixes: Vec<String>,
+    names: Excluder,
+    /// The folder holding user profiles (`C:\Users`). Inside every profile,
+    /// dot-folders, `AppData` and `scoop` are tool areas.
+    users_root: Option<String>,
+}
+
+impl SkipSet {
+    /// Prefixes and `users_root` are normalized here, so they may be written
+    /// in any form (short names, `/`, other case).
+    pub fn new(
+        path_prefixes: impl IntoIterator<Item = PathBuf>,
+        name_patterns: &[String],
+        users_root: Option<PathBuf>,
+    ) -> Self {
+        SkipSet {
+            prefixes: path_prefixes.into_iter().map(|p| key(&norm(&p))).collect(),
+            names: Excluder::new(name_patterns),
+            users_root: users_root.map(|p| key(&norm(&p))),
+        }
+    }
+
+    /// Protected roots and tool areas from the environment, plus the user's
+    /// path and name exclusions.
+    pub fn standard(path_exclusions: &[String], name_exclusions: &[String]) -> Self {
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+        let mut prefixes: Vec<PathBuf> = [
+            "WINDIR",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ]
+        .iter()
+        .filter_map(|k| env(k))
+        .collect();
+        prefixes.extend(path_exclusions.iter().map(PathBuf::from));
+        let users_root = env("USERPROFILE").and_then(|p| p.parent().map(Path::to_path_buf));
+        SkipSet::new(prefixes, name_exclusions, users_root)
+    }
+
+    /// Is `p` (normalized) at or under a skipped prefix, or in a tool area?
+    pub fn skips_path(&self, p: &Path) -> bool {
+        let k = key(p);
+        self.prefixes.iter().any(|pre| k.starts_with(pre)) || self.in_tool_area(&k)
+    }
+
+    pub fn skips_name(&self, name: &str) -> bool {
+        self.names.matches(name)
+    }
+
+    /// `<users_root>\<profile>\<x>\…` where `x` is a dot-folder, `AppData` or `scoop`.
+    fn in_tool_area(&self, k: &str) -> bool {
+        let Some(users) = &self.users_root else { return false };
+        let Some(rest) = k.strip_prefix(users.as_str()) else { return false };
+        let mut parts = rest.split('\\');
+        let (Some(_profile), Some(x)) = (parts.next(), parts.next()) else { return false };
+        !x.is_empty() && (x.starts_with('.') || x == "appdata" || x == "scoop")
+    }
+}
+
+pub struct Found {
+    pub path: PathBuf,
+    pub rule: &'static Rule,
+}
+
+#[derive(Default)]
+pub struct WalkStats {
+    pub skipped_unreadable: AtomicU64,
+}
+
+pub fn find_candidates(
+    roots: &[PathBuf],
+    skip: &SkipSet,
+    cancel: &AtomicBool,
+    stats: &WalkStats,
+    on_found: &(dyn Fn(Found) + Sync),
+) {
+    roots.par_iter().for_each(|r| {
+        let r = norm(r);
+        let inside_never_descend = r
+            .components()
+            .any(|c| rules::never_descend(&c.as_os_str().to_string_lossy()));
+        if skip.skips_path(&r) || inside_never_descend || platform::is_reparse(&r).unwrap_or(true) {
+            return;
+        }
+        walk(&r, skip, cancel, stats, on_found);
+    });
+}
+
+fn walk(
+    dir: &Path,
+    skip: &SkipSet,
+    cancel: &AtomicBool,
+    stats: &WalkStats,
+    on_found: &(dyn Fn(Found) + Sync),
+) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let entries: Vec<fs::DirEntry> = match fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(Result::ok).collect(),
+        Err(_) => {
+            stats.skipped_unreadable.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    };
+    // Attributes per entry; only FILES count as markers (a folder named
+    // `package.json` must not).
+    let mut infos: Vec<(PathBuf, String, u32)> = Vec::with_capacity(entries.len());
+    for e in &entries {
+        // DirEntry::metadata does not follow links on Windows.
+        let Ok(md) = e.metadata() else {
+            stats.skipped_unreadable.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        infos.push((
+            e.path(),
+            e.file_name().to_string_lossy().into_owned(),
+            md.file_attributes(),
+        ));
+    }
+    let file_names: Vec<&str> = infos
+        .iter()
+        .filter(|(_, _, a)| a & ATTR_DIRECTORY == 0)
+        .map(|(_, n, _)| n.as_str())
+        .collect();
+    let mut subdirs = Vec::new();
+    for (path, name, attrs) in &infos {
+        if attrs & ATTR_DIRECTORY == 0 || attrs & ATTR_REPARSE_POINT != 0 {
+            continue;
+        }
+        if skip.skips_name(name) || skip.skips_path(path) {
+            continue;
+        }
+        if let Some(rule) = rules::rule_for(name) {
+            if rule.marker_present(file_names.iter().copied()) {
+                on_found(Found { path: path.clone(), rule });
+                continue;
+            }
+        }
+        if rules::never_descend(name) {
+            continue;
+        }
+        subdirs.push(path.clone());
+    }
+    subdirs
+        .par_iter()
+        .for_each(|d| walk(d, skip, cancel, stats, on_found));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{junction, tmp, write};
+    use std::fs;
+    use std::sync::Mutex;
+
+    fn find(roots: &[PathBuf], skip: &SkipSet) -> Vec<PathBuf> {
+        let out = Mutex::new(Vec::new());
+        let stats = WalkStats::default();
+        find_candidates(roots, skip, &AtomicBool::new(false), &stats, &|f: Found| {
+            out.lock().unwrap().push(f.path)
+        });
+        let mut v = out.into_inner().unwrap();
+        v.sort();
+        v
+    }
+
+    fn none() -> SkipSet {
+        SkipSet::new(Vec::<PathBuf>::new(), &[], None)
+    }
+
+    #[test]
+    fn norm_strips_verbatim_prefix_and_keeps_missing_paths() {
+        let (_t, root) = tmp();
+        assert!(!root.to_string_lossy().starts_with(r"\\?\"));
+        let missing = root.join("nope");
+        assert_eq!(norm(&missing), missing);
+    }
+
+    #[test]
+    fn finds_marked_folder_and_stops_there() {
+        let (_t, root) = tmp();
+        let p = root.join("proj");
+        write(&p.join("package.json"), 2);
+        write(&p.join("node_modules/pkg/package.json"), 2);
+        write(&p.join("node_modules/pkg/node_modules/x/a.js"), 2);
+        assert_eq!(find(&[root.clone()], &none()), vec![p.join("node_modules")]);
+    }
+
+    #[test]
+    fn unmarked_rule_folder_is_walked_not_reported() {
+        let (_t, root) = tmp();
+        let b = root.join("build");
+        write(&b.join("tool/Cargo.toml"), 2);
+        write(&b.join("tool/target/x.o"), 2);
+        assert_eq!(find(&[root.clone()], &none()), vec![b.join("tool").join("target")]);
+    }
+
+    #[test]
+    fn never_enters_unmarked_node_modules() {
+        let (_t, root) = tmp();
+        let nm = root.join("node_modules");
+        write(&nm.join("pkg/package.json"), 2);
+        write(&nm.join("pkg/dist/index.js"), 2);
+        assert!(find(&[root.clone()], &none()).is_empty());
+    }
+
+    #[test]
+    fn skips_tool_areas_in_any_profile() {
+        let (_t, root) = tmp();
+        // root plays C:\Users; "alice" and "bob" are profiles.
+        for p in ["alice/.vscode/extensions/x", "bob/AppData/Local/Programs/app", "bob/scoop/apps/y"] {
+            write(&root.join(p).join("package.json"), 2);
+            write(&root.join(p).join("node_modules/a.js"), 2);
+        }
+        write(&root.join("alice/work/package.json"), 2);
+        write(&root.join("alice/work/node_modules/a.js"), 2);
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &[], Some(root.clone()));
+        assert_eq!(
+            find(&[root.clone()], &skip),
+            vec![root.join("alice").join("work").join("node_modules")]
+        );
+        // A root that is itself inside a tool area is not walked.
+        assert!(find(&[root.join("alice/.vscode")], &skip).is_empty());
+    }
+
+    #[test]
+    fn does_not_follow_junctions() {
+        let (_t, base) = tmp();
+        let outside = base.join("outside");
+        write(&outside.join("package.json"), 2);
+        write(&outside.join("node_modules/a.js"), 2);
+        let root = base.join("root");
+        fs::create_dir(&root).unwrap();
+        junction(&root.join("link"), &outside);
+        assert!(find(&[root], &none()).is_empty());
+    }
+
+    #[test]
+    fn path_and_name_exclusions() {
+        let (_t, root) = tmp();
+        for p in ["a", "b"] {
+            write(&root.join(p).join("Cargo.toml"), 2);
+            write(&root.join(p).join("target/x"), 2);
+        }
+        let skip = SkipSet::new(vec![root.join("a")], &[], None);
+        assert_eq!(find(&[root.clone()], &skip), vec![root.join("b").join("target")]);
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &["TARGET".to_string()], None);
+        assert!(find(&[root.clone()], &skip).is_empty());
+    }
+
+    #[test]
+    fn exclusion_written_differently_still_matches() {
+        let (_t, root) = tmp();
+        write(&root.join("a/Cargo.toml"), 2);
+        write(&root.join("a/target/x"), 2);
+        let odd = PathBuf::from(root.join("A").to_string_lossy().replace('\\', "/").to_uppercase());
+        let skip = SkipSet::new(vec![odd], &[], None);
+        assert!(find(&[root.clone()], &skip).is_empty());
+    }
+
+    #[test]
+    fn case_insensitive_and_python() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/Node_Modules/a"), 2);
+        write(&root.join("py/app.py"), 2);
+        write(&root.join("py/__pycache__/app.pyc"), 2);
+        assert_eq!(
+            find(&[root.clone()], &none()),
+            vec![root.join("p").join("Node_Modules"), root.join("py").join("__pycache__")]
+        );
+    }
+
+    #[test]
+    fn marker_must_be_a_file_not_a_folder() {
+        let (_t, root) = tmp();
+        let p = root.join("proj");
+        fs::create_dir_all(p.join("package.json")).unwrap();
+        write(&p.join("node_modules/a.js"), 2);
+        assert!(find(&[root.clone()], &none()).is_empty());
+    }
+}
