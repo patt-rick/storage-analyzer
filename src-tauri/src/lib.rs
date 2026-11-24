@@ -4,6 +4,7 @@ mod drives;
 mod exclude;
 mod model;
 mod platform;
+mod proc;
 #[cfg(test)]
 mod testutil;
 mod queries;
