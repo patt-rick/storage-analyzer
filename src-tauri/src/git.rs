@@ -279,7 +279,7 @@ fn check_config_file(f: &Path) -> Result<(), String> {
 /// Links: none on the way to it, none among its entries, none in `info`,
 /// `objects/info`, `objects/pack` and anywhere under `refs` (what
 /// `rev-parse`/`ls-files` read). Loose objects are checked by `repo_info`
-/// (`objects_have_no_links`), once per repository. Returns the git dir and
+/// (`objects_have_no_links`; `GitCache`: once per git dir per scan). Returns the git dir and
 /// its common dir.
 fn check_git_dir(g: &Path) -> Result<Vec<PathBuf>, String> {
     crate::safety::no_links_on_path(g)
@@ -615,17 +615,26 @@ fn last_commit(top: &Path) -> Option<i64> {
 /// A repository `preflight` refuses, or with a link among its objects, is
 /// `Unknown`, and git isn't run in it.
 pub fn repo_info(top: &Path) -> RepoInfo {
-    let ok = preflight_dirs(top).and_then(|dirs| objects_have_no_links(&dirs));
+    repo_info_with(top, objects_have_no_links)
+}
+
+/// `repo_info`, with `objects` checking the loose objects of the git dirs.
+fn repo_info_with(top: &Path, objects: impl Fn(&[PathBuf]) -> Result<(), String>) -> RepoInfo {
+    let ok = preflight_dirs(top).and_then(|dirs| objects(&dirs));
     if ok.is_err() {
         return RepoInfo { badge: GitBadge::Unknown, last_commit: None };
     }
     RepoInfo { badge: badge(top), last_commit: last_commit(top) }
 }
 
-/// Per-scan cache of `repo_info` by repo top-level.
+/// Per-scan cache of `repo_info` by repo top-level, and of each git dir's
+/// loose-object check (`objects_have_no_links`): an outer git dir (a home
+/// folder repo, say) is shared by every repo inside it, so its objects are
+/// walked at most once per scan.
 #[derive(Default)]
 pub struct GitCache {
     repos: Mutex<HashMap<PathBuf, RepoInfo>>,
+    objects: Mutex<HashMap<String, Result<(), String>>>,
 }
 
 impl GitCache {
@@ -633,8 +642,20 @@ impl GitCache {
         if let Some(r) = self.repos.lock().unwrap().get(top) {
             return r.clone();
         }
-        let r = repo_info(top);
+        let r = repo_info_with(top, |dirs| dirs.iter().try_for_each(|d| self.objects_checked(d)));
         self.repos.lock().unwrap().insert(top.to_path_buf(), r.clone());
+        r
+    }
+
+    /// `objects_have_no_links` for one git dir, remembered by its
+    /// normalized path (separators unified, case ignored).
+    fn objects_checked(&self, dir: &Path) -> Result<(), String> {
+        let key = dir.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        if let Some(r) = self.objects.lock().unwrap().get(&key) {
+            return r.clone();
+        }
+        let r = objects_have_no_links(&[dir.to_path_buf()]);
+        self.objects.lock().unwrap().insert(key, r.clone());
         r
     }
 }
@@ -1229,6 +1250,28 @@ mod tests {
         let r = plain_repo(&root);
         run_git(&r, &["config", "extensions.partialClone", "origin"]);
         refused(&r.join("dist"));
+    }
+
+    #[test]
+    fn cache_walks_each_git_dirs_loose_objects_once() {
+        // An outer git dir is shared by every repo inside it: its loose
+        // objects (180k in a home folder repo) are walked once per scan.
+        let (_t, root) = tmp();
+        let r = plain_repo(&root);
+        let inner = r.join("inner");
+        git_repo(&inner);
+        write(&inner.join("a.txt"), 1);
+        commit_all(&inner);
+        let cache = GitCache::default();
+        assert_ne!(cache.repo_info(&r).badge, GitBadge::Unknown);
+        // A link deep in the outer loose objects, planted after the walk:
+        // the cached walk is reused, a fresh one sees it.
+        let head = git_out(&r, &["rev-parse", "HEAD"], "");
+        fs::create_dir_all(root.join("store")).unwrap();
+        crate::testutil::junction(&r.join(".git").join("objects").join(&head[..2]).join("sub"), &root.join("store"));
+        assert_eq!(cache.repo_info(&inner).badge, GitBadge::Clean);
+        assert_eq!(repo_info(&inner).badge, GitBadge::Unknown);
+        assert_eq!(GitCache::default().repo_info(&inner).badge, GitBadge::Unknown);
     }
 
     #[test]
