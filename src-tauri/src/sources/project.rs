@@ -77,7 +77,13 @@ impl SkipSet {
         .iter()
         .filter_map(|k| env(k))
         .collect();
-        prefixes.extend(path_exclusions.iter().map(PathBuf::from));
+        // A blank entry keys as `\`, a prefix of every UNC path: ignored.
+        prefixes.extend(
+            path_exclusions
+                .iter()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from),
+        );
         let users_root = env("USERPROFILE").and_then(|p| p.parent().map(Path::to_path_buf));
         SkipSet::new(prefixes, name_exclusions, users_root)
     }
@@ -120,6 +126,11 @@ pub fn find_candidates(
     on_found: &(dyn Fn(Found) + Sync),
 ) {
     roots.par_iter().for_each(|r| {
+        // Judge the root as given, before `norm` (which follows links): a root
+        // that is, or sits under, a junction or symlink is never walked.
+        if under_link(r) {
+            return;
+        }
         let r = norm(r);
         let inside_never_descend = r
             .components()
@@ -129,6 +140,14 @@ pub fn find_candidates(
         }
         walk(&r, skip, cancel, stats, on_found);
     });
+}
+
+/// Is `p` or any ancestor a reparse point (or unreadable)? Volume roots
+/// (`C:\`, `\\srv\share\`) are not judged: they are never links themselves.
+fn under_link(p: &Path) -> bool {
+    p.ancestors()
+        .filter(|a| a.parent().is_some())
+        .any(|a| platform::is_reparse(a).unwrap_or(true))
 }
 
 fn walk(
@@ -279,6 +298,31 @@ mod tests {
         fs::create_dir(&root).unwrap();
         junction(&root.join("link"), &outside);
         assert!(find(&[root], &none()).is_empty());
+    }
+
+    #[test]
+    fn root_that_is_or_sits_under_a_junction_is_not_walked() {
+        let (_t, base) = tmp();
+        let outside = base.join("outside");
+        write(&outside.join("proj/package.json"), 2);
+        write(&outside.join("proj/node_modules/a.js"), 2);
+        let link = base.join("link");
+        junction(&link, &outside);
+        assert!(find(&[link.clone()], &none()).is_empty());
+        assert!(find(&[link.join("proj")], &none()).is_empty());
+        assert!(outside.join("proj/node_modules/a.js").is_file());
+        // The real folder is still found when given directly.
+        assert_eq!(find(&[outside.clone()], &none()), vec![outside.join("proj").join("node_modules")]);
+    }
+
+    #[test]
+    fn blank_path_exclusions_are_ignored() {
+        let (_t, root) = tmp();
+        for blank in ["", "   "] {
+            let skip = SkipSet::standard(&[blank.to_string()], &[]);
+            assert!(!skip.skips_path(&root), "{blank:?}");
+            assert!(!skip.skips_path(Path::new(r"\\srv\share\code")), "{blank:?}");
+        }
     }
 
     #[test]

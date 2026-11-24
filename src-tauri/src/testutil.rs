@@ -79,7 +79,7 @@ fn test_root() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
-/// A temp dir plus its normalized (long-name, no `\?\`) path. Use the path,
+/// A temp dir plus its normalized (long-name, no `\\?\`) path. Use the path,
 /// never `TempDir::path()`, so 8.3 short temp paths can't skew comparisons.
 pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
     let t = tempfile::tempdir_in(test_root()).unwrap();
