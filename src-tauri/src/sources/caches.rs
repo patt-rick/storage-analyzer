@@ -479,16 +479,20 @@ fn version_verdict(program: &str, v: &VersionCheck, out: &Result<Output, ProcErr
 /// except that links where the cache's own tool keeps them are allowed
 /// (only the pnpm store has any).
 fn checked_refusal(spec: &CacheSpec, path: &Path, m: &Measured) -> Option<&'static str> {
-    if spec.own_links == OwnLinks::PnpmProjects && m.links > 0 && pnpm_project_links(path) == Some(m.links) {
-        // Every link the measurement met is a pnpm project link.
+    if spec.own_links == OwnLinks::PnpmProjects
+        && m.links > 0
+        && size::stray_links(path, &pnpm_project_link).is_ok_and(|n| n == 0)
+    {
+        // A fresh walk found every link in a spot pnpm keeps them; any link
+        // the measurement met elsewhere is gone by now.
         let rest = Measured { bytes: m.bytes, pnpm: m.pnpm, has_git: m.has_git, unreadable: m.unreadable, links: 0 };
         return refusal(spec, &rest);
     }
     refusal(spec, m)
 }
 
-/// The links pnpm keeps in its store at `<store>\v<digits>\projects\<entry>`,
-/// counted; `None` if any folder on the way can't be listed.
+/// Is this link (at `rel`, relative to the store) one pnpm keeps at
+/// `<store>\v<digits>\projects\<entry>`?
 ///
 /// pnpm 10 records each project that uses the store as a junction (or
 /// symlink) there, pointing at the project. They are allowed in a store
@@ -497,34 +501,30 @@ fn checked_refusal(spec: &CacheSpec, path: &Path, m: &Measured) -> Option<&'stat
 /// them. Sweep never follows them either: `size_of` counts a link and never
 /// enters it, so the projects behind them are not part of the store's size.
 ///
-/// Only a junction or symbolic link to a folder exactly at that depth counts,
-/// under real folders (`v<digits>` and `projects` themselves must not be
-/// links). The caller allows the store's links only if this count equals
-/// every link the measurement met, so one anywhere else still refuses.
-fn pnpm_project_links(store: &Path) -> Option<u64> {
-    let plain_dir = |e: &platform::RawEntry| {
-        e.attributes & platform::ATTR_DIRECTORY != 0 && e.attributes & platform::ATTR_REPARSE_POINT == 0
+/// Only a junction or symbolic link to a folder exactly at that depth
+/// passes. `size::stray_links` walks real folders only, so `v<digits>` and
+/// `projects` above it are never links themselves, and one walk judges every
+/// link in the store: one anywhere else still refuses.
+fn pnpm_project_link(rel: &Path, e: &platform::RawEntry) -> bool {
+    let dir_link = e.attributes & platform::ATTR_DIRECTORY != 0
+        && (e.reparse_tag == platform::TAG_MOUNT_POINT || e.reparse_tag == platform::TAG_SYMLINK);
+    let parts: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    let store_version = |n: &std::ffi::OsStr| {
+        n.to_str()
+            .and_then(|s| s.strip_prefix('v'))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     };
-    let dir_link = |e: &platform::RawEntry| {
-        e.attributes & platform::ATTR_DIRECTORY != 0
-            && e.attributes & platform::ATTR_REPARSE_POINT != 0
-            && (e.reparse_tag == platform::TAG_MOUNT_POINT || e.reparse_tag == platform::TAG_SYMLINK)
-    };
-    let store_version = |name: &str| {
-        name.strip_prefix('v').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let mut n = 0u64;
-    let (_, top) = platform::list_dir(store).ok()?;
-    for v in top.iter().filter(|e| plain_dir(e) && store_version(&e.name.to_string_lossy())) {
-        let vdir = store.join(&v.name);
-        let (_, inside) = platform::list_dir(&vdir).ok()?;
-        for p in inside.iter().filter(|e| plain_dir(e) && e.name.eq_ignore_ascii_case("projects")) {
-            let (_, entries) = platform::list_dir(&vdir.join(&p.name)).ok()?;
-            n += entries.iter().filter(|e| dir_link(e)).count() as u64;
-        }
-    }
-    Some(n)
+    dir_link && parts.len() == 3 && store_version(parts[0]) && parts[1].eq_ignore_ascii_case("projects")
 }
+
+const LINK_REFUSAL: &str = "Contains a link; Sweep won't let a tool clean it";
 
 /// What a fresh measurement rules out.
 fn refusal(spec: &CacheSpec, m: &Measured) -> Option<&'static str> {
@@ -534,7 +534,7 @@ fn refusal(spec: &CacheSpec, m: &Measured) -> Option<&'static str> {
         Some("Contains a git repository")
     } else if m.links > 0 && spec.tool.is_some() {
         // A tool may follow a junction and delete what it points to.
-        Some("Contains a link; Sweep won't let a tool clean it")
+        Some(LINK_REFUSAL)
     } else {
         None
     }
@@ -615,8 +615,10 @@ impl CacheSource {
             return Ok(m.bytes);
         }
         let sub = path.join(sub);
-        match fs::symlink_metadata(&sub) {
+        match platform::is_reparse(&sub) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+            // Never measured through a link (one that appeared after the checks).
+            Ok(true) => Err(LINK_REFUSAL),
             _ => size::measure_alone(&sub).map(|s| s.bytes).ok_or("Part of it can't be read"),
         }
     }
@@ -650,9 +652,9 @@ impl CacheSource {
 
     /// Why the `program` found on `PATH` may not clean this cache because of
     /// its version (Yarn: only Yarn 1). Asked the same way the clean runs.
-    /// Fails closed: an error, a timeout or an answer that can't be read
-    /// refuses. Only a program that is really gone is no refusal here: it
-    /// counts as not installed, as for the clean itself.
+    /// Fails closed: an error (even "not found": a yarn put back at that path
+    /// before the clean would run unchecked), a timeout or an answer that
+    /// can't be read refuses.
     fn version_refusal(&self, t: &Tool, program: &Path) -> Option<String> {
         let v = t.version.as_ref()?;
         let launch = match self.launch(t) {
@@ -661,11 +663,6 @@ impl CacheSource {
         };
         let args: Vec<String> = v.args.iter().map(|a| a.to_string()).collect();
         let out = self.tools.run_for(program, &args, &launch.cwd, &launch.env(t), t.remove_prefixes, VERSION_TIMEOUT);
-        if matches!(out, Err(ProcError::NotFound))
-            && fs::symlink_metadata(program).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        {
-            return None;
-        }
         version_verdict(t.program, v, &out)
     }
 
@@ -1659,8 +1656,6 @@ mod tests {
         assert!(root.join("precious").join("keep.txt").exists());
     }
 
-    const LINK_REFUSAL: &str = "Contains a link; Sweep won't let a tool clean it";
-
     /// The refusal a fresh measurement of the `key` cache under `root` gives.
     fn refusal_now(root: &Path, key: &str) -> Option<&'static str> {
         let spec = spec_for_id(&format!("cache:{key}")).unwrap();
@@ -1805,6 +1800,21 @@ mod tests {
         assert_eq!(c.tick_reason.as_deref(), Some("Under 1 GB"));
         // A dry run reports the same.
         assert!(matches!(src.clean(&c, true), CleanOutcome::DryRun { bytes, .. } if (100_000..2_000_000).contains(&bytes)));
+    }
+
+    #[test]
+    fn a_linked_cacache_is_never_measured_through() {
+        // The whole-folder check refuses a link first; should `_cacache`
+        // become one after it, its size is not read through the link.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        let cache = npm_cache(&root, None);
+        write(&root.join("elsewhere").join("big.bin"), 500_000);
+        let m = size::measure_alone(&cache).unwrap();
+        junction(&cache.join("_cacache"), &root.join("elsewhere"));
+        let src = source(&e, tools(ALL_TOOLS).0, quiet());
+        let spec = spec_for_id("cache:npm").unwrap();
+        assert_eq!(src.reclaimable(spec, &cache, &m), Err(LINK_REFUSAL));
     }
 
     #[test]
@@ -2071,6 +2081,8 @@ mod tests {
             (Box::new(|| Ok(says("1x"))), unsure),
             (Box::new(|| Ok(exit(1, "boom"))), unsure),
             (Box::new(|| Err(ProcError::TimedOut)), unsure),
+            // Even "gone" while asked: the yarn that runs next would be unchecked.
+            (Box::new(|| Err(ProcError::NotFound)), unsure),
             (Box::new(|| Err(ProcError::Io(std::io::Error::other("no")))), unsure),
         ];
         for (answer, reason) in cases {

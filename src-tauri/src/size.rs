@@ -93,6 +93,31 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
     Ok(Measured { bytes, pnpm, has_git, unreadable, links })
 }
 
+/// The links (reparse points of any kind) inside `dir` that `allowed`
+/// rejects. `allowed` gets each link's path relative to `dir` and its entry.
+/// One walk judges every link where it sits, so a link can't pass because
+/// another appeared meanwhile. Links are never followed. Any folder that
+/// can't be listed is an error: something could hide in it.
+pub fn stray_links(dir: &Path, allowed: &dyn Fn(&Path, &platform::RawEntry) -> bool) -> io::Result<u64> {
+    let mut stray = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let (_, entries) = platform::list_dir(&d)?;
+        for e in entries {
+            let p = d.join(&e.name);
+            if e.attributes & ATTR_REPARSE_POINT != 0 {
+                let rel = p.strip_prefix(dir).map_err(io::Error::other)?;
+                if !allowed(rel, &e) {
+                    stray += 1;
+                }
+            } else if e.attributes & ATTR_DIRECTORY != 0 {
+                stack.push(p);
+            }
+        }
+    }
+    Ok(stray)
+}
+
 /// What deleting `path` on its own would free: its own hard-link set, no
 /// cancel. `None` if it can't be measured.
 pub fn measure_alone(path: &Path) -> Option<Measured> {
@@ -209,6 +234,48 @@ mod tests {
         let m = size(&c);
         assert_eq!(m.links, 1);
         assert!(m.bytes < 500_000, "the link's target is not counted");
+    }
+
+    #[test]
+    fn stray_links_are_judged_where_they_sit_in_one_walk() {
+        let (_g, t) = tmp();
+        fs::create_dir_all(t.join("outside")).unwrap();
+        let c = t.join("cand");
+        fs::create_dir_all(c.join("ok")).unwrap();
+        fs::create_dir_all(c.join("deep").join("er")).unwrap();
+        junction(&c.join("ok").join("a"), &t.join("outside"));
+        junction(&c.join("deep").join("er").join("b"), &t.join("outside"));
+        junction(&c.join("top"), &t.join("outside"));
+        let seen = std::sync::Mutex::new(Vec::new());
+        let only_ok = |rel: &Path, e: &platform::RawEntry| {
+            seen.lock().unwrap().push((rel.to_path_buf(), e.reparse_tag));
+            rel.parent() == Some(Path::new("ok"))
+        };
+        assert_eq!(stray_links(&c, &only_ok).unwrap(), 2);
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        let at = |s: &[&str]| s.iter().collect::<std::path::PathBuf>();
+        assert_eq!(
+            seen,
+            vec![
+                (at(&["deep", "er", "b"]), platform::TAG_MOUNT_POINT),
+                (at(&["ok", "a"]), platform::TAG_MOUNT_POINT),
+                (at(&["top"]), platform::TAG_MOUNT_POINT),
+            ],
+            "every link, relative to the folder, with its tag; never followed"
+        );
+        assert_eq!(stray_links(&c, &|_: &Path, _: &platform::RawEntry| true).unwrap(), 0);
+    }
+
+    #[test]
+    fn stray_links_fail_closed_on_an_unreadable_subfolder() {
+        let (_g, t) = tmp();
+        let c = t.join("cand");
+        fs::create_dir_all(c.join("sub")).unwrap();
+        assert_eq!(stray_links(&c, &|_: &Path, _: &platform::RawEntry| false).unwrap(), 0);
+        let _deny = Deny::new(&c.join("sub"), "RD");
+        assert!(stray_links(&c, &|_: &Path, _: &platform::RawEntry| false).is_err());
+        assert!(stray_links(&t.join("nope"), &|_: &Path, _: &platform::RawEntry| false).is_err());
     }
 
     #[test]
