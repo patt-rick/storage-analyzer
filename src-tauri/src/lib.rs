@@ -1,4 +1,5 @@
 mod categories;
+mod clean;
 mod git;
 mod commands;
 mod defaults;
@@ -16,6 +17,7 @@ mod safety;
 mod scan;
 mod size;
 mod store;
+mod sweep;
 mod sources;
 
 use commands::SharedScan;

@@ -1,0 +1,205 @@
+//! Scan pipeline: walk → assess each candidate → size them all. Reports through
+//! a `ScanSink` so the Tauri layer can stream events and tests can collect.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use rayon::prelude::*;
+
+use crate::defaults;
+use crate::git::GitCache;
+use crate::model::{now_secs, Candidate, CandidateKind, ScanResult};
+use crate::safety;
+use crate::size::{self, Seen};
+use crate::sources::project::{find_candidates, Found, SkipSet, WalkStats};
+
+pub const PNPM_NOTE: &str =
+    "Shared with the pnpm store: deleting it may free little while the store remains";
+
+pub trait ScanSink: Sync {
+    fn found(&self, c: &Candidate);
+    fn sized(&self, id: &str, size: u64, note: Option<&str>);
+}
+
+pub struct ScanInput {
+    pub scan_id: String,
+    pub roots: Vec<PathBuf>,
+    pub skip: SkipSet,
+    pub age_days: u32,
+    pub now: i64,
+}
+
+pub fn build_candidate(path: &Path, skip: &SkipSet, git: &GitCache, now: i64, age_days: u32) -> Candidate {
+    let a = safety::assess(path, skip, git);
+    let project = path.parent().unwrap_or(path);
+    let id = path.to_string_lossy().into_owned();
+    let mut c = Candidate {
+        id: id.clone(),
+        kind: CandidateKind::ProjectFolder,
+        path: id,
+        folder: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        project: project.to_string_lossy().into_owned(),
+        size: None,
+        badge: a.badge,
+        last_touched: defaults::last_touched(project, a.last_commit),
+        eligible: a.eligible.is_ok(),
+        reason: a.eligible.err(),
+        note: None,
+        pre_ticked: false,
+        tick_reason: None,
+        canonical: fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    set_tick(&mut c, now, age_days);
+    c
+}
+
+fn set_tick(c: &mut Candidate, now: i64, age_days: u32) {
+    let d = defaults::tick_decision(c, now, age_days);
+    c.pre_ticked = d.is_ok();
+    c.tick_reason = if c.eligible { d.err() } else { None };
+}
+
+/// Mark a candidate never-deletable after sizing, keeping an earlier reason.
+fn refuse(c: &mut Candidate, reason: &str, now: i64, age_days: u32) {
+    if c.eligible {
+        c.eligible = false;
+        c.reason = Some(reason.to_string());
+    }
+    set_tick(c, now, age_days);
+}
+
+pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> ScanResult {
+    let git = GitCache::default();
+    let stats = WalkStats::default();
+    let found = Mutex::new(Vec::new());
+    find_candidates(&input.roots, &input.skip, cancel, &stats, &|f: Found| {
+        let c = build_candidate(&f.path, &input.skip, &git, input.now, input.age_days);
+        sink.found(&c);
+        found.lock().unwrap().push(c);
+    });
+    let mut cands = found.into_inner().unwrap();
+
+    let seen = Seen::default();
+    cands.par_iter_mut().for_each(|c| {
+        match size::size_of(Path::new(&c.path), &seen, cancel) {
+            Ok(s) => {
+                c.size = Some(s.bytes);
+                if s.pnpm {
+                    c.note = Some(PNPM_NOTE.to_string());
+                }
+                // Never deleted: a repository somewhere inside, or a subfolder
+                // that can't be listed (one could hide there). The UI picks
+                // this up from the final results (`scan-done` → reload).
+                if s.has_git {
+                    refuse(c, "Contains a git repository", input.now, input.age_days);
+                } else if s.unreadable > 0 {
+                    refuse(c, "Part of it can't be read", input.now, input.age_days);
+                }
+                sink.sized(&c.id, s.bytes, c.note.as_deref());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => c.note = Some(format!("Could not measure: {e}")),
+        }
+    });
+    cands.sort_by(|a, b| b.size.cmp(&a.size));
+
+    ScanResult {
+        scan_id: input.scan_id.clone(),
+        started_at: input.now,
+        finished_at: Some(now_secs()),
+        candidates: cands,
+        skipped_dirs: stats.skipped_unreadable.load(Ordering::Relaxed),
+        cancelled: cancel.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::GitBadge;
+    use crate::testutil::{tmp, write, Deny};
+
+    #[derive(Default)]
+    struct VecSink {
+        found: Mutex<Vec<String>>,
+        sized: Mutex<Vec<(String, u64)>>,
+    }
+    impl ScanSink for VecSink {
+        fn found(&self, c: &Candidate) {
+            self.found.lock().unwrap().push(c.id.clone());
+        }
+        fn sized(&self, id: &str, size: u64, _note: Option<&str>) {
+            self.sized.lock().unwrap().push((id.to_string(), size));
+        }
+    }
+
+    pub fn input(root: &Path) -> ScanInput {
+        ScanInput {
+            scan_id: "s1".into(),
+            roots: vec![root.to_path_buf()],
+            skip: SkipSet::new(Vec::<PathBuf>::new(), &[], None),
+            age_days: 30,
+            now: now_secs(),
+        }
+    }
+
+    #[test]
+    fn finds_assesses_and_sizes() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 100_000);
+        let sink = VecSink::default();
+        let r = run_scan(&input(&root), &AtomicBool::new(false), &sink);
+        assert_eq!(r.candidates.len(), 1);
+        let c = &r.candidates[0];
+        assert!(c.eligible);
+        assert_eq!(c.badge, GitBadge::NoGit);
+        assert!(c.size.unwrap() >= 100_000);
+        assert!(!c.pre_ticked, "touched just now");
+        assert_eq!(c.tick_reason.as_deref(), Some("Project touched in the last 30 days"));
+        assert_eq!(sink.found.lock().unwrap().len(), 1);
+        assert_eq!(sink.sized.lock().unwrap().len(), 1);
+        assert!(!r.cancelled);
+    }
+
+    #[test]
+    fn deep_repo_makes_candidate_ineligible() {
+        let (_t, root) = tmp();
+        write(&root.join("p/Cargo.toml"), 2);
+        write(&root.join("p/target/deploy/.git/HEAD"), 2);
+        let r = run_scan(&input(&root), &AtomicBool::new(false), &VecSink::default());
+        let c = &r.candidates[0];
+        assert!(!c.eligible);
+        assert!(!c.pre_ticked);
+        assert_eq!(c.reason.as_deref(), Some("Contains a git repository"));
+    }
+
+    #[test]
+    fn unreadable_subfolder_makes_candidate_ineligible() {
+        // A .git could hide in a subfolder size_of can't list.
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        fs::create_dir_all(root.join("p/node_modules/sub/.git")).unwrap();
+        let _deny = Deny::new(&root.join("p/node_modules/sub"), "RD");
+        let r = run_scan(&input(&root), &AtomicBool::new(false), &VecSink::default());
+        let c = &r.candidates[0];
+        assert!(!c.eligible);
+        assert!(!c.pre_ticked);
+        assert_eq!(c.reason.as_deref(), Some("Part of it can't be read"));
+    }
+
+    #[test]
+    fn cancelled_scan_is_marked() {
+        let (_t, root) = tmp();
+        let r = run_scan(&input(&root), &AtomicBool::new(true), &VecSink::default());
+        assert!(r.cancelled);
+    }
+}
