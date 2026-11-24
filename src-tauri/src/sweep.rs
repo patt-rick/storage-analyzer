@@ -189,7 +189,9 @@ fn size_one(c: &mut Candidate, input: &ScanInput, seen: &Seen, cancel: &AtomicBo
             if let Some(reason) = refusal {
                 refuse(c, reason, now, age_days);
             }
-            sink.sized(&c.id, m.bytes, c.note.as_deref());
+            // A source may settle on another size than the folder's (npm:
+            // only what its tool cleans).
+            sink.sized(&c.id, c.size.unwrap_or(m.bytes), c.note.as_deref());
         }
         // Cancelled before the deep checks (repository, unreadable
         // subfolders) ran: left eligible, but never pre-ticked. Clean
@@ -486,6 +488,49 @@ mod tests {
         assert!(store.size.unwrap() < 100_000, "and not again toward the store");
         assert!(store.eligible, "{:?}", store.reason);
         assert!(!store.pre_ticked);
+    }
+
+    #[test]
+    fn the_size_sent_for_a_cache_is_the_one_its_source_settled_on() {
+        // npm's row is sized by `_cacache` alone; the UI must get that size.
+        use crate::proc::{Output, ProcError, Tools};
+        use crate::running::{ProcInfo, Processes};
+        use crate::sources::caches::{CacheEnv, CacheSource};
+
+        struct NpmOnly;
+        impl Tools for NpmOnly {
+            fn find(&self, name: &str) -> Option<PathBuf> {
+                (name == "npm").then(|| PathBuf::from(r"C:\fake\npm.cmd"))
+            }
+            fn run_for(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str], _: std::time::Duration) -> Result<Output, ProcError> {
+                Err(ProcError::NotFound)
+            }
+        }
+        struct NoneRunning;
+        impl Processes for NoneRunning {
+            fn snapshot(&self) -> Result<Vec<ProcInfo>, String> {
+                Ok(vec![])
+            }
+        }
+
+        let (_t, root) = tmp();
+        write(&root.join("Local/npm-cache/_cacache/a.bin"), 100_000);
+        write(&root.join("Local/npm-cache/_npx/b.bin"), 2_000_000);
+        fs::create_dir_all(root.join("work")).unwrap();
+        let mut inp = input(&root.join("work"));
+        inp.sources.push(Box::new(CacheSource::new(
+            CacheEnv { local_app_data: Some(root.join("Local")), ..CacheEnv::default() },
+            SkipSet::user_only(&[], &[]),
+            Box::new(NpmOnly),
+            Box::new(NoneRunning),
+        )));
+        let sink = VecSink::default();
+        let r = run_scan(&inp, &AtomicBool::new(false), &sink);
+        let npm = r.candidates.iter().find(|c| c.id == "cache:npm").unwrap();
+        let size = npm.size.unwrap();
+        assert!((100_000..2_000_000).contains(&size), "{size}");
+        let sent = sink.sized.lock().unwrap().iter().find(|(id, _)| id == "cache:npm").map(|(_, s)| *s);
+        assert_eq!(sent, Some(size));
     }
 
     /// A scanned project folder, reported again as an eligible row of a

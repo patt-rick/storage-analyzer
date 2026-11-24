@@ -45,8 +45,10 @@ half-deleted cache the tool would trust; the reason names any leftover
 `*.sweep-deleting-*` folder for you to remove.
 
 Caches over 1 GB are pre-ticked, except the pnpm store: pruning frees only the
-packages no project uses, so its size overstates what a clean frees. Caches are
-cleaned one at a time, after project folders.
+packages no project uses, so its size overstates what a clean frees. The npm
+cache's size is its `_cacache` folder, the part `npm cache clean` empties (it
+leaves `_npx` and the logs), or the whole folder when npm isn't installed and
+Sweep deletes it. Caches are cleaned one at a time, after project folders.
 
 ## Safety
 

@@ -97,6 +97,9 @@ pub struct CacheSpec {
     rebuilt_by: Option<&'static str>,
     /// Links the tool itself keeps inside, which don't refuse the row.
     own_links: OwnLinks,
+    /// The subfolder the tool empties (npm: `_cacache`), when it doesn't
+    /// clean the whole folder.
+    tool_cleans: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: None,
         own_links: OwnLinks::None,
+        tool_cleans: Some("_cacache"),
     },
     CacheSpec {
         key: "pnpm",
@@ -167,6 +171,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: Some("A prune frees only what no project uses, which may be much less than the store's size"),
         rebuilt_by: None,
         own_links: OwnLinks::PnpmProjects,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "yarn",
@@ -195,6 +200,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: None,
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "cargo-registry-cache",
@@ -209,6 +215,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "cargo-registry-src",
@@ -223,6 +230,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "cargo-git-checkouts",
@@ -238,6 +246,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: Some("Cargo"),
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "gradle",
@@ -252,6 +261,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: Some("Gradle"),
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "pip",
@@ -275,6 +285,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: None,
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
     CacheSpec {
         key: "nuget",
@@ -297,6 +308,7 @@ pub const CACHES: &[CacheSpec] = &[
         dry_run_note: None,
         rebuilt_by: None,
         own_links: OwnLinks::None,
+        tool_cleans: None,
     },
 ];
 
@@ -590,6 +602,25 @@ impl CacheSource {
         Ok(())
     }
 
+    /// What cleaning the cache at `path` can free, given `m`, a measurement
+    /// of the whole folder: where the tool empties only one subfolder
+    /// (`npm cache clean` empties `_cacache` and leaves `_npx`), that
+    /// subfolder's size, 0 if it is missing; otherwise all of `m`. Without
+    /// the tool Sweep deletes the whole folder, so that counts.
+    fn reclaimable(&self, spec: &CacheSpec, path: &Path, m: &Measured) -> Result<u64, &'static str> {
+        let (Some(t), Some(sub)) = (&spec.tool, spec.tool_cleans) else {
+            return Ok(m.bytes);
+        };
+        if self.tools.find(t.program).is_none() {
+            return Ok(m.bytes);
+        }
+        let sub = path.join(sub);
+        match fs::symlink_metadata(&sub) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+            _ => size::measure_alone(&sub).map(|s| s.bytes).ok_or("Part of it can't be read"),
+        }
+    }
+
     /// Where a tool runs, and the user config file it is pointed at
     /// (Decision 19). Never a folder under the profile or a scan root: npm,
     /// pnpm, Yarn and dotnet look for project files and config
@@ -704,8 +735,19 @@ impl Source for CacheSource {
     }
 
     fn after_measure(&self, c: &mut Candidate, m: &Measured, now: i64, age_days: u32) -> Option<&'static str> {
+        // `m` measures the whole folder: every safety check judges all of it.
+        // The size shown (and so the tick) is what the clean can free.
         let refused = match spec_for_id(&c.id) {
-            Some(spec) => checked_refusal(spec, Path::new(&c.path), m),
+            Some(spec) => {
+                let path = Path::new(&c.path);
+                checked_refusal(spec, path, m).or_else(|| match self.reclaimable(spec, path, m) {
+                    Ok(bytes) => {
+                        c.size = Some(bytes);
+                        None
+                    }
+                    Err(r) => Some(r),
+                })
+            }
             None => Some("Not a known cache"),
         };
         // The size is known now, so the "> 1 GiB" rule can decide.
@@ -762,7 +804,10 @@ impl CacheSource {
             return skipped(r);
         }
         if dry_run {
-            return CleanOutcome::DryRun { bytes: m.bytes, note: spec.dry_run_note.map(String::from) };
+            return match self.reclaimable(spec, path, &m) {
+                Ok(bytes) => CleanOutcome::DryRun { bytes, note: spec.dry_run_note.map(String::from) },
+                Err(r) => skipped(r),
+            };
         }
         match &spec.tool {
             None => delete::delete_moved_aside(path, m.bytes),
@@ -1352,9 +1397,10 @@ mod tests {
     fn a_big_cache_is_ticked_once_measured_and_a_refused_one_is_not() {
         let (_t, root) = tmp();
         let e = temp_env(&root);
-        write(&root.join("Local/npm-cache/a"), 10);
+        // pip: its size is the whole folder (npm's comes from `_cacache`).
+        write(&root.join("Local/pip/Cache/a"), 10);
         let src = source(&e, tools(ALL_TOOLS).0, quiet());
-        let mut c = row(&detect(&src), "npm").clone();
+        let mut c = row(&detect(&src), "pip").clone();
         assert!(!c.pre_ticked, "size unknown at detect");
         let big = PRETICK_BYTES * 2;
         c.size = Some(big);
@@ -1529,14 +1575,14 @@ mod tests {
     fn dry_run_runs_nothing_and_deletes_nothing() {
         let (_t, root) = tmp();
         let e = temp_env(&root);
-        write(&root.join("Local/npm-cache/a.bin"), 50_000);
+        write(&root.join("Local/npm-cache/_cacache/a.bin"), 50_000);
         write(&root.join("me/.gradle/caches/a"), 10);
         let (t, calls) = tools(ALL_TOOLS);
         let src = source(&e, t, quiet());
         assert!(matches!(src.clean(&scanned(&e, "npm"), true), CleanOutcome::DryRun { bytes, .. } if bytes >= 50_000));
         assert!(matches!(src.clean(&scanned(&e, "gradle"), true), CleanOutcome::DryRun { .. }));
         assert!(calls.lock().unwrap().is_empty());
-        assert!(root.join("Local/npm-cache/a.bin").exists());
+        assert!(root.join("Local/npm-cache/_cacache/a.bin").exists());
         assert!(root.join("me/.gradle/caches/a").exists());
     }
 
@@ -1714,6 +1760,111 @@ mod tests {
             fs::create_dir_all(&projects).unwrap();
             junction(&projects.join("abc"), &root.join("elsewhere"));
             assert_eq!(refusal_now(&root, key), Some(LINK_REFUSAL), "{key}");
+        }
+    }
+
+    /// An npm cache: `_cacache` (what `npm cache clean` empties) and `_npx`
+    /// (which it leaves).
+    fn npm_cache(root: &Path, cacache: Option<usize>) -> PathBuf {
+        let cache = root.join("Local").join("npm-cache");
+        if let Some(n) = cacache {
+            write(&cache.join("_cacache").join("content-v2").join("a.bin"), n);
+        }
+        write(&cache.join("_npx").join("1a2b").join("big.bin"), 2_000_000);
+        write(&cache.join("_logs").join("l.txt"), 10);
+        cache
+    }
+
+    /// After-measure of a scanned row, as a scan does it: the whole folder
+    /// measured, `size` set from that, then the source decides.
+    fn after_scan(src: &CacheSource, key: &str, whole: Option<u64>) -> (Candidate, Option<&'static str>) {
+        let mut c = row(&detect(src), key).clone();
+        let mut m = size::measure_alone(Path::new(&c.path)).unwrap();
+        if let Some(b) = whole {
+            m.bytes = b;
+        }
+        c.size = Some(m.bytes);
+        let r = src.after_measure(&mut c, &m, 0, 30);
+        (c, r)
+    }
+
+    #[test]
+    fn the_npm_row_shows_what_npm_cleans() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        npm_cache(&root, Some(100_000));
+        let src = source(&e, tools(ALL_TOOLS).0, quiet());
+        let (c, r) = after_scan(&src, "npm", None);
+        assert_eq!(r, None);
+        let size = c.size.unwrap();
+        assert!((100_000..2_000_000).contains(&size), "only _cacache: {size}");
+        // The whole folder is big; what npm frees isn't: not pre-ticked.
+        let (c, _) = after_scan(&src, "npm", Some(PRETICK_BYTES * 3));
+        assert!(c.size.unwrap() < 2_000_000);
+        assert!(!c.pre_ticked);
+        assert_eq!(c.tick_reason.as_deref(), Some("Under 1 GB"));
+        // A dry run reports the same.
+        assert!(matches!(src.clean(&c, true), CleanOutcome::DryRun { bytes, .. } if (100_000..2_000_000).contains(&bytes)));
+    }
+
+    #[test]
+    fn an_npm_cache_without_cacache_has_nothing_to_reclaim() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        npm_cache(&root, None);
+        let src = source(&e, tools(ALL_TOOLS).0, quiet());
+        let (c, r) = after_scan(&src, "npm", Some(PRETICK_BYTES * 3));
+        assert_eq!(r, None);
+        assert_eq!(c.size, Some(0));
+        assert!(!c.pre_ticked);
+        assert!(matches!(src.clean(&c, true), CleanOutcome::DryRun { bytes: 0, .. }));
+    }
+
+    #[test]
+    fn without_npm_the_whole_folder_is_the_size() {
+        // npm missing: Sweep deletes the whole folder, so that is what it frees.
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        npm_cache(&root, Some(100_000));
+        let src = source(&e, tools(&[]).0, quiet());
+        let (c, r) = after_scan(&src, "npm", None);
+        assert_eq!(r, None);
+        assert!(c.size.unwrap() >= 2_100_000, "{:?}", c.size);
+        assert!(matches!(src.clean(&c, true), CleanOutcome::DryRun { bytes, .. } if bytes >= 2_100_000));
+    }
+
+    #[test]
+    fn npm_safety_checks_still_cover_the_whole_cache() {
+        // A link, a repository or an unreadable folder outside `_cacache`
+        // still refuses the row, at scan and at clean.
+        let cases: [(&str, Box<dyn Fn(&Path) -> Option<Deny>>); 3] = [
+            ("Contains a link; Sweep won't let a tool clean it", Box::new(|c: &Path| {
+                junction(&c.join("_npx").join("link"), &c.parent().unwrap().parent().unwrap().join("precious"));
+                None
+            })),
+            ("Contains a git repository", Box::new(|c: &Path| {
+                write(&c.join("_npx").join("x").join(".git").join("HEAD"), 10);
+                None
+            })),
+            ("Part of it can't be read", Box::new(|c: &Path| {
+                fs::create_dir_all(c.join("_npx").join("locked")).unwrap();
+                Some(Deny::new(&c.join("_npx").join("locked"), "RD"))
+            })),
+        ];
+        for (reason, change) in cases {
+            let (_t2, root) = tmp();
+            let e2 = temp_env(&root);
+            write(&root.join("precious").join("keep.txt"), 10);
+            let cache = npm_cache(&root, Some(100_000));
+            let scanned_ok = scanned(&e2, "npm");
+            let _deny = change(&cache);
+            let (t, calls) = tools(ALL_TOOLS);
+            let src = source(&e2, t, quiet());
+            let (_, r) = after_scan(&src, "npm", None);
+            assert_eq!(r, Some(reason));
+            assert_eq!(src.clean(&scanned_ok, false), CleanOutcome::Skipped { reason: reason.into() });
+            assert!(calls.lock().unwrap().is_empty(), "{reason}");
+            assert!(cache.join("_cacache").join("content-v2").join("a.bin").exists(), "{reason}");
         }
     }
 
