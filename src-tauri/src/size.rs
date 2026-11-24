@@ -23,6 +23,9 @@ pub struct Measured {
     /// A `.git` folder or file exists somewhere inside: a repository whose
     /// work the parent repo can't see. Such a folder is never deleted.
     pub has_git: bool,
+    /// Subfolders that couldn't be listed. Anything could be in them (even a
+    /// `.git`), so a folder with any is never deleted.
+    pub unreadable: u64,
 }
 
 /// The identity used to de-duplicate hard links, or `None` when the file id
@@ -39,6 +42,7 @@ fn dedupe_key(vol: u32, id: i64) -> Option<(u32, i64)> {
 pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measured> {
     let pnpm = dir.join(".pnpm").is_dir();
     let mut has_git = false;
+    let mut unreadable = 0u64;
     let (mut bytes, mut files) = (0u64, 0u64);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -48,7 +52,11 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
         let (vol, entries) = match platform::list_dir(&d) {
             Ok(x) => x,
             Err(e) if d == dir => return Err(e),
-            Err(_) => continue, // unreadable subfolder: not counted
+            Err(_) => {
+                // Unreadable subfolder: not sized, but counted so callers can refuse it.
+                unreadable += 1;
+                continue;
+            }
         };
         let mut fresh: Vec<(i64, u64)> = Vec::new();
         for e in entries {
@@ -79,13 +87,13 @@ pub fn size_of(dir: &Path, seen: &Seen, cancel: &AtomicBool) -> io::Result<Measu
             }
         }
     }
-    Ok(Measured { bytes, files, pnpm, has_git })
+    Ok(Measured { bytes, files, pnpm, has_git, unreadable })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{junction, tmp, write};
+    use crate::testutil::{junction, tmp, write, Deny};
     use std::fs;
 
     fn size(p: &Path) -> Measured {
@@ -109,6 +117,18 @@ mod tests {
         let (_g2, t2) = tmp();
         write(&t2.join("wt/.git"), 10); // worktree-style .git file
         assert!(size(&t2).has_git);
+    }
+
+    #[test]
+    fn unreadable_subfolder_is_counted() {
+        let (_g, t) = tmp();
+        write(&t.join("c/a.bin"), 10);
+        fs::create_dir_all(t.join("c/sub/.git")).unwrap();
+        assert_eq!(size(&t.join("c")).unreadable, 0);
+        let _deny = Deny::new(&t.join("c/sub"), "RD");
+        let m = size(&t.join("c"));
+        assert_eq!(m.unreadable, 1);
+        assert!(!m.has_git, "setup: the hidden .git must be invisible");
     }
 
     #[test]

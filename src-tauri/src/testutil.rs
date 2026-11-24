@@ -150,3 +150,39 @@ pub fn tmp() -> (tempfile::TempDir, std::path::PathBuf) {
     let p = crate::sources::project::norm(t.path());
     (t, p)
 }
+
+/// Adds a deny ACE for Everyone on `path`; removed again on drop (even on
+/// panic) so the temp folder can be cleaned up.
+pub struct Deny(PathBuf);
+impl Deny {
+    pub fn new(path: &Path, rights: &str) -> Self {
+        let ok = Command::new("icacls")
+            .arg(path)
+            .arg("/deny")
+            .arg(format!("*S-1-1-0:({rights})"))
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "icacls /deny failed");
+        Deny(path.to_path_buf())
+    }
+}
+impl Drop for Deny {
+    fn drop(&mut self) {
+        let out = Command::new("icacls").arg(&self.0).arg("/remove:d").arg("*S-1-1-0").output();
+        match out {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => eprintln!(
+                "icacls /remove:d failed on {}; the deny entry is left behind and the folder may not delete: {} {}",
+                self.0.display(),
+                String::from_utf8_lossy(&o.stdout).trim(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            Err(e) => eprintln!(
+                "icacls /remove:d could not run on {}; the deny entry is left behind: {e}",
+                self.0.display()
+            ),
+        }
+    }
+}

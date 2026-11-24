@@ -120,7 +120,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{commit_all, git_repo, junction, short_path, tmp, write};
+    use crate::testutil::{commit_all, git_repo, junction, short_path, tmp, write, Deny};
     use std::fs;
 
     fn none() -> SkipSet {
@@ -250,46 +250,6 @@ mod tests {
         commit_all(&inner);
         let a = assess(&inner.join("dist"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("tracks"));
-    }
-
-    /// Adds a deny ACE for Everyone on `path`; removed again on drop (even on
-    /// panic) so the temp folder can be cleaned up.
-    struct Deny(PathBuf);
-    impl Deny {
-        fn new(path: &Path, rights: &str) -> Self {
-            let ok = std::process::Command::new("icacls")
-                .arg(path)
-                .arg("/deny")
-                .arg(format!("*S-1-1-0:({rights})"))
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "icacls /deny failed");
-            Deny(path.to_path_buf())
-        }
-    }
-    impl Drop for Deny {
-        fn drop(&mut self) {
-            let out = std::process::Command::new("icacls")
-                .arg(&self.0)
-                .arg("/remove:d")
-                .arg("*S-1-1-0")
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => eprintln!(
-                    "icacls /remove:d failed on {}; the deny entry is left behind and the folder may not delete: {} {}",
-                    self.0.display(),
-                    String::from_utf8_lossy(&o.stdout).trim(),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ),
-                Err(e) => eprintln!(
-                    "icacls /remove:d could not run on {}; the deny entry is left behind: {e}",
-                    self.0.display()
-                ),
-            }
-        }
     }
 
     #[test]
