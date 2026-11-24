@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
@@ -15,6 +15,9 @@ use crate::safety;
 use crate::size::{self, Measured, Seen};
 use crate::sources::project::SkipSet;
 
+/// Why an item not started before the user stopped the clean was skipped.
+pub const STOPPED: &str = "Stopped by you";
+
 /// `run_clean_live` with fixed exclusions.
 #[cfg(test)]
 pub fn run_clean(
@@ -23,7 +26,7 @@ pub fn run_clean(
     dry_run: bool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
 ) -> Vec<CleanItemResult> {
-    run_each(cands, on_item, &|c, git| clean_one(c, skip, git, dry_run))
+    run_each(cands, &AtomicBool::new(false), on_item, &|c, git| clean_one(c, skip, git, dry_run))
 }
 
 /// Re-checks and deletes each candidate, up to 4 at once. Each item's bytes
@@ -33,13 +36,17 @@ pub fn run_clean(
 /// The exclusions are fetched again right before each item (`skip_now`), so
 /// one added while the clean runs ("Never sweep this") still protects the
 /// items not yet started. An `Err` skips the item.
+///
+/// Once `stop` is set, no further item starts: items already running finish,
+/// every other one is skipped ("Stopped by you").
 pub fn run_clean_live(
     cands: &[Candidate],
     skip_now: &(dyn Fn() -> Result<SkipSet, String> + Sync),
+    stop: &AtomicBool,
     dry_run: bool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
 ) -> Vec<CleanItemResult> {
-    run_each(cands, on_item, &|c, git| match skip_now() {
+    run_each(cands, stop, on_item, &|c, git| match skip_now() {
         Ok(skip) => clean_one(c, &skip, git, dry_run),
         Err(reason) => CleanOutcome::Skipped { reason },
     })
@@ -47,6 +54,7 @@ pub fn run_clean_live(
 
 fn run_each(
     cands: &[Candidate],
+    stop: &AtomicBool,
     on_item: &(dyn Fn(&CleanItemResult) + Sync),
     one: &(dyn Fn(&Candidate, &GitCache) -> CleanOutcome + Sync),
 ) -> Vec<CleanItemResult> {
@@ -55,7 +63,12 @@ fn run_each(
         cands
             .par_iter()
             .map(|c| {
-                let r = CleanItemResult { id: c.id.clone(), outcome: one(c, &git) };
+                let outcome = if stop.load(Ordering::SeqCst) {
+                    CleanOutcome::Skipped { reason: STOPPED.to_string() }
+                } else {
+                    one(c, &git)
+                };
+                let r = CleanItemResult { id: c.id.clone(), outcome };
                 on_item(&r);
                 r
             })
@@ -210,7 +223,7 @@ mod tests {
             let excluded = if n == 0 { vec![] } else { vec![root.clone()] };
             Ok(SkipSet::new(excluded, &[], None))
         };
-        let r = run_clean_live(&c, &now, true, &|_| {});
+        let r = run_clean_live(&c, &now, &AtomicBool::new(false), true, &|_| {});
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let ran = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::DryRun { .. })).count();
         let skipped = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::Skipped { .. })).count();
@@ -222,7 +235,7 @@ mod tests {
         let (_t, root) = tmp();
         let p = project(&root);
         let c = scan(&root);
-        let r = run_clean_live(&c, &|| Err("Couldn't read settings, try again".into()), false, &|_| {});
+        let r = run_clean_live(&c, &|| Err("Couldn't read settings, try again".into()), &AtomicBool::new(false), false, &|_| {});
         assert!(
             matches!(&r[0].outcome, CleanOutcome::Skipped { reason } if reason.contains("settings")),
             "{:?}",
@@ -318,6 +331,46 @@ mod tests {
         let r = run_clean(&c, &none(), false, &|_| {});
         assert_eq!(r[0].outcome, CleanOutcome::Skipped { reason: "Not eligible".into() });
         assert!(p.join("node_modules/a.bin").exists());
+    }
+
+    #[test]
+    fn stopping_mid_clean_starts_no_further_item() {
+        // Stop is pressed while the 2nd item is being checked: that item and
+        // any others already running finish; nothing else is touched. With 4
+        // workers, at most 3 more items can be past the stop check.
+        let (_t, root) = tmp();
+        let n = 12;
+        for i in 0..n {
+            write(&root.join(format!("p{i}/package.json")), 2);
+            write(&root.join(format!("p{i}/node_modules/a.bin")), 10);
+        }
+        let c = scan(&root);
+        assert_eq!(c.len(), n);
+        let stop = AtomicBool::new(false);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let now = || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                stop.store(true, Ordering::SeqCst);
+            }
+            Ok(none())
+        };
+        let r = run_clean_live(&c, &now, &stop, false, &|_| {});
+        assert_eq!(r.len(), n);
+        let mut stopped = 0;
+        for (cand, res) in c.iter().zip(&r) {
+            assert_eq!(cand.id, res.id);
+            let gone = !Path::new(&cand.path).exists();
+            match &res.outcome {
+                CleanOutcome::Skipped { reason } if reason == STOPPED => {
+                    stopped += 1;
+                    assert!(!gone, "a stopped item was deleted: {}", cand.path);
+                }
+                CleanOutcome::Freed { .. } => assert!(gone),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(stopped >= n - 5, "only {stopped} of {n} stopped: {r:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), n - stopped, "a stopped item was checked");
     }
 
     #[test]

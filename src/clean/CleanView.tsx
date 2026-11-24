@@ -71,6 +71,9 @@ export function CleanView() {
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Closing was refused mid-clean: offer to stop after the running items and close.
+  const [closeOffer, setCloseOffer] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
     void api.getSettings().then(setSettings, (e) => setError(String(e)));
@@ -78,9 +81,10 @@ export function CleanView() {
 
   // The backend keeps the window open while a clean runs; say why.
   useEffect(() => {
-    const off = events.onCloseBlocked(() =>
-      setError("Cleaning — wait for it to finish before closing Sweep."),
-    );
+    const off = events.onCloseBlocked(() => {
+      setError("Cleaning — wait for it to finish before closing Sweep.");
+      setCloseOffer(true);
+    });
     return () => void off.then((f) => f());
   }, []);
 
@@ -134,7 +138,22 @@ export function CleanView() {
     } finally {
       off?.();
       setCleaning(null);
+      setStopping(false);
+      setCloseOffer(false);
       reclaiming.current = false;
+    }
+  }
+
+  async function stopClean(close: boolean) {
+    setStopping(true);
+    if (close) {
+      setCloseOffer(false);
+      setError("Stopping after the current items; Sweep closes when they finish.");
+    }
+    try {
+      await api.cleanCancel(close);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -173,6 +192,11 @@ export function CleanView() {
             Rescan
           </button>
         )}
+        {cleaning && (
+          <button disabled={stopping} onClick={() => void stopClean(false)}>
+            {stopping ? "Stopping…" : "Stop after current items"}
+          </button>
+        )}
         <button disabled={busy} onClick={() => setShowSettings(true)}>
           Settings
         </button>
@@ -195,6 +219,9 @@ export function CleanView() {
       {shownError && (
         <div className="error" role="alert">
           {shownError}
+          {closeOffer && (
+            <button onClick={() => void stopClean(true)}>Stop after current items and close</button>
+          )}
         </div>
       )}
       {summary && (

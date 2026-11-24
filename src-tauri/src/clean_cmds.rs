@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::clean;
 use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
@@ -29,6 +29,11 @@ pub struct AppState {
     store: Store,
     busy: Mutex<Busy>,
     cancel: Mutex<Arc<AtomicBool>>,
+    /// Set by "Stop": the running clean starts no further item.
+    clean_stop: Arc<AtomicBool>,
+    /// Set by "Stop after current items and close": close once the clean
+    /// has ended.
+    close_when_idle: AtomicBool,
     last: Mutex<Option<ScanResult>>,
 }
 
@@ -38,6 +43,8 @@ impl AppState {
             store,
             busy: Mutex::new(Busy::Idle),
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            clean_stop: Arc::new(AtomicBool::new(false)),
+            close_when_idle: AtomicBool::new(false),
             last: Mutex::new(None),
         }
     }
@@ -55,6 +62,29 @@ impl AppState {
     /// can be interrupted freely.
     pub fn blocks_close(&self) -> bool {
         *self.busy.lock().unwrap_or_else(|e| e.into_inner()) == Busy::Cleaning
+    }
+
+    /// Stop the running clean after the items already started; with `close`,
+    /// also ask for the window to close once it has ended. `true` when
+    /// nothing blocks closing now (the caller closes right away).
+    ///
+    /// The flag is set before the busy state is read, and a clean sets Idle
+    /// before reading the flag (`close_after_clean`): whichever runs second
+    /// sees the other, so a close asked for as the clean ends is never lost.
+    fn request_stop(&self, close: bool) -> bool {
+        if close {
+            self.close_when_idle.store(true, Ordering::SeqCst);
+        }
+        let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if *b == Busy::Cleaning {
+            self.clean_stop.store(true, Ordering::SeqCst);
+        }
+        close && *b != Busy::Cleaning
+    }
+
+    /// After a clean has ended (Idle already set): should the window close?
+    fn close_after_clean(&self) -> bool {
+        self.close_when_idle.load(Ordering::SeqCst)
     }
 
     /// The exclusions as stored right now; unreadable settings are an error.
@@ -331,10 +361,14 @@ pub async fn clean(
     // Claim before reading the results, so no scan can replace them between
     // the check below and the clean.
     st.claim(Busy::Cleaning)?;
+    // A stop pressed for an earlier clean doesn't carry over.
+    st.clean_stop.store(false, Ordering::SeqCst);
     let idle = IdleOnDrop(st.clone());
     let cands = st.select(&scan_id, ids)?;
     let settings = st.settings()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let stop = st.clean_stop.clone();
+    let after = (st.clone(), app.clone());
+    let out = tauri::async_runtime::spawn_blocking(move || {
         let _idle = idle;
         // The mode the user confirmed, or dry run if settings say so: a
         // mismatch can only make the clean safer.
@@ -344,7 +378,7 @@ pub async fn clean(
         // Returned with the results, not sent as events: an event could
         // arrive after the reply and never be shown.
         let notes = Mutex::new(Vec::new());
-        let results = clean::run_clean_live(&cands, &|| st.skip_now(), dry, &|r| {
+        let results = clean::run_clean_live(&cands, &|| st.skip_now(), &stop, dry, &|r| {
             if let Some(note) = history.record(r, dry) {
                 notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
@@ -381,7 +415,28 @@ pub async fn clean(
         CleanResponse { results, notes }
     })
     .await
-    .map_err(|e| format!("clean task failed: {e}"))
+    .map_err(|e| format!("clean task failed: {e}"));
+    // Idle is set by now (`_idle` dropped with the task, panic or not).
+    if after.0.close_after_clean() {
+        close_windows(&after.1);
+    }
+    out
+}
+
+/// Close every window (each close request passes: nothing is cleaning).
+fn close_windows(app: &AppHandle) {
+    for w in app.webview_windows().into_values() {
+        let _ = w.close();
+    }
+}
+
+/// Stop the running clean after the items already started ("Stopped by
+/// you" for the rest). With `close`, the window closes once it has ended.
+#[tauri::command]
+pub fn clean_cancel(app: AppHandle, state: State<'_, Arc<AppState>>, close: bool) {
+    if state.request_stop(close) {
+        close_windows(&app);
+    }
 }
 
 #[cfg(test)]
@@ -509,6 +564,28 @@ mod tests {
         *st.busy.lock().unwrap() = Busy::Idle;
         st.claim(Busy::Cleaning).unwrap();
         assert!(st.blocks_close());
+    }
+
+    #[test]
+    fn stop_sets_the_clean_flag_only_while_cleaning() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        // Idle: nothing to stop; closing can happen at once.
+        assert!(!st.request_stop(false));
+        assert!(!st.clean_stop.load(Ordering::SeqCst));
+        st.claim(Busy::Cleaning).unwrap();
+        assert!(!st.request_stop(false), "mid-clean: no close now");
+        assert!(st.clean_stop.load(Ordering::SeqCst));
+        assert!(!st.close_after_clean(), "stop alone never closes");
+        assert!(!st.request_stop(true), "mid-clean: the close waits");
+        assert!(st.close_after_clean(), "the close happens when the clean ends");
+    }
+
+    #[test]
+    fn close_asked_when_idle_happens_at_once() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        assert!(st.request_stop(true));
     }
 
     #[test]

@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
     scanStart: vi.fn(),
     scanCancel: vi.fn(),
     clean: vi.fn(),
+    cleanCancel: vi.fn(),
     getSettings: vi.fn(),
     setSettings: vi.fn(),
     reveal: vi.fn(),
@@ -233,6 +234,29 @@ test("closing mid-clean explains why the window stays open", async () => {
   await waitFor(() => expect(h.closeBlocked).not.toBeNull());
   act(() => h.closeBlocked!());
   expect((await screen.findByRole("alert")).textContent).toContain("Cleaning — wait for it to finish");
+});
+
+test("closing mid-clean offers to stop after the current items and close", async () => {
+  h.api.cleanCancel.mockResolvedValue(undefined);
+  render(<CleanView />);
+  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
+  act(() => h.closeBlocked!());
+  fireEvent.click(await screen.findByRole("button", { name: "Stop after current items and close" }));
+  expect(h.api.cleanCancel).toHaveBeenCalledWith(true);
+});
+
+test("a running clean can be stopped after the current items", async () => {
+  let finish!: (r: CleanResponse) => void;
+  h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
+  h.api.cleanCancel.mockResolvedValue(undefined);
+  render(<CleanView />);
+  expect(screen.queryByRole("button", { name: "Stop after current items" })).toBeNull();
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Stop after current items" }));
+  expect(h.api.cleanCancel).toHaveBeenCalledWith(false);
+  await act(async () => finish({ results: [], notes: [] }));
+  expect(screen.queryByRole("button", { name: "Stop after current items" })).toBeNull();
 });
 
 test("a clean the backend forced into a dry run is summarised as one", async () => {

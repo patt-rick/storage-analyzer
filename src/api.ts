@@ -77,6 +77,8 @@ export const api = {
   getResults: () => invoke<ScanResult | null>("get_results"),
   clean: (scanId: string, ids: string[], dryRun: boolean) =>
     invoke<CleanResponse>("clean", { scanId, ids, dryRun }),
+  /** Start no further item of the running clean; with `close`, close Sweep once it ends. */
+  cleanCancel: (close: boolean) => invoke<void>("clean_cancel", { close }),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   reveal: (path: string) => invoke<void>("open_in_explorer", { path }),
