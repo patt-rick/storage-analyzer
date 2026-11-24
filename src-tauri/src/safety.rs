@@ -14,6 +14,8 @@ pub struct Assessment {
     pub eligible: Result<(), String>,
     pub badge: GitBadge,
     pub last_commit: Option<i64>,
+    /// Why the git state is unknown, when that's known (no commits yet).
+    pub unknown_reason: Option<String>,
 }
 
 pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
@@ -21,6 +23,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
         eligible: Err(reason.to_string()),
         badge,
         last_commit: None,
+        unknown_reason: None,
     };
     // Absolute and plain: `.`/`..` would let the textual checks below judge
     // a different folder than the one deleted.
@@ -98,7 +101,7 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
         Err(e) => return no(&format!("Git check failed: {e}"), GitBadge::Unknown),
     };
     let Some(top) = top else {
-        return Assessment { eligible: Ok(()), badge: GitBadge::NoGit, last_commit: None };
+        return Assessment { eligible: Ok(()), badge: GitBadge::NoGit, last_commit: None, unknown_reason: None };
     };
     let info = git_cache.repo_info(&top);
     let eligible = match git::tracks_anything(&top, path) {
@@ -106,7 +109,11 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
         Ok(true) => Err("Git tracks files in this folder".to_string()),
         Err(e) => Err(format!("Git check failed: {e}")),
     };
-    Assessment { eligible, badge: info.badge, last_commit: info.last_commit }
+    let unknown_reason = info.no_commits.then(|| {
+        let top = top.to_string_lossy().replace('/', "\\");
+        format!("Inside a repository with no commits: {top}")
+    });
+    Assessment { eligible, badge: info.badge, last_commit: info.last_commit, unknown_reason }
 }
 
 /// `Ok` when neither `path` nor any ancestor below the drive root is a link

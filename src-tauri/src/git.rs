@@ -25,6 +25,8 @@ pub enum GitBadge {
 pub struct RepoInfo {
     pub badge: GitBadge,
     pub last_commit: Option<i64>,
+    /// `HEAD` names a branch that doesn't exist yet: no commits at all.
+    pub no_commits: bool,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -622,9 +624,19 @@ pub fn repo_info(top: &Path) -> RepoInfo {
 fn repo_info_with(top: &Path, objects: impl Fn(&[PathBuf]) -> Result<(), String>) -> RepoInfo {
     let ok = preflight_dirs(top).and_then(|dirs| objects(&dirs));
     if ok.is_err() {
-        return RepoInfo { badge: GitBadge::Unknown, last_commit: None };
+        return RepoInfo { badge: GitBadge::Unknown, last_commit: None, no_commits: false };
     }
-    RepoInfo { badge: badge(top), last_commit: last_commit(top) }
+    let (badge, last_commit) = (badge(top), last_commit(top));
+    let no_commits = badge == GitBadge::Unknown && last_commit.is_none() && head_is_unborn(top);
+    RepoInfo { badge, last_commit, no_commits }
+}
+
+/// `HEAD` is a branch name (`symbolic-ref`) that doesn't resolve
+/// (`rev-parse --verify` exits 1): a repository with no commits yet.
+fn head_is_unborn(top: &Path) -> bool {
+    let code = |args: &[&str]| git(top, args).ok().and_then(|o| o.code);
+    code(&["symbolic-ref", "--quiet", "HEAD"]) == Some(0)
+        && code(&["rev-parse", "--verify", "--quiet", "HEAD"]) == Some(1)
 }
 
 /// Per-scan cache of `repo_info` by repo top-level, and of each git dir's

@@ -8,6 +8,9 @@ use crate::git::GitBadge;
 use crate::model::Candidate;
 
 const DAY: i64 = 86_400;
+/// `tick_decision`'s reason for an unknown git state (made specific, when
+/// it can be, by `sweep::build_candidate`).
+pub const GIT_UNKNOWN: &str = "Git state unknown";
 /// Without git we only pre-tick folders that are always regenerated.
 const NO_GIT_PRETICK: &[&str] = &["node_modules", "target", ".next", "__pycache__", ".gradle"];
 
@@ -39,7 +42,7 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     }
     match c.badge {
         GitBadge::Dirty => return Err("Project has uncommitted changes".into()),
-        GitBadge::Unknown => return Err("Git state unknown".into()),
+        GitBadge::Unknown => return Err(GIT_UNKNOWN.into()),
         GitBadge::NoGit if !NO_GIT_PRETICK.iter().any(|n| n.eq_ignore_ascii_case(&f)) => {
             return Err("Not a git project; check before deleting".into())
         }

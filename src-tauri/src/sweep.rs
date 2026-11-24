@@ -34,6 +34,7 @@ pub struct ScanInput {
 
 pub fn build_candidate(path: &Path, skip: &SkipSet, git: &GitCache, now: i64, age_days: u32) -> Candidate {
     let a = safety::assess(path, skip, git);
+    let unknown_reason = a.unknown_reason.clone();
     let project = path.parent().unwrap_or(path);
     let id = path.to_string_lossy().into_owned();
     let mut c = Candidate {
@@ -58,6 +59,11 @@ pub fn build_candidate(path: &Path, skip: &SkipSet, git: &GitCache, now: i64, ag
             .unwrap_or_default(),
     };
     set_tick(&mut c, now, age_days);
+    if c.tick_reason.as_deref() == Some(defaults::GIT_UNKNOWN) {
+        if let Some(why) = unknown_reason {
+            c.tick_reason = Some(why);
+        }
+    }
     c
 }
 
@@ -251,6 +257,25 @@ mod tests {
         write(&root.join("p/node_modules/a.bin"), 10);
         let r = run_scan(&old_input(&root), &AtomicBool::new(false), &VecSink::default());
         assert!(r.candidates[0].pre_ticked);
+    }
+
+    #[test]
+    fn project_inside_a_repo_with_no_commits_says_so() {
+        // A home folder `git init`ed and never committed to: badge Unknown,
+        // never pre-ticked, and the row says why.
+        let (_t, root) = tmp();
+        crate::testutil::git_repo(&root);
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        let r = run_scan(&old_input(&root), &AtomicBool::new(false), &VecSink::default());
+        let c = &r.candidates[0];
+        assert!(c.eligible, "{:?}", c.reason);
+        assert_eq!(c.badge, GitBadge::Unknown);
+        assert!(!c.pre_ticked);
+        let why = c.tick_reason.as_deref().unwrap_or_default();
+        let name = root.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(why.starts_with("Inside a repository with no commits: "), "{why}");
+        assert!(why.to_lowercase().ends_with(&format!("\\{name}")), "{why}");
     }
 
     #[test]
