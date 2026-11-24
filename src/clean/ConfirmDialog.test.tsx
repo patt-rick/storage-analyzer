@@ -17,6 +17,14 @@ test("shows total, count and per-kind breakdown", () => {
   expect(screen.getByText(`node_modules: 2 · ${humanSize(4_000_000)}`)).toBeTruthy();
 });
 
+test("the second sentence agrees with the count", () => {
+  const { unmount } = render(<ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/They can be rebuilt, but not restored\./)).toBeTruthy();
+  unmount();
+  render(<ConfirmDialog items={[items[0]]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByText(/1 folder will be permanently deleted\. It can be rebuilt, but not restored\./)).toBeTruthy();
+});
+
 test("dry run wording and confirm callback", () => {
   const ok = vi.fn();
   render(<ConfirmDialog items={items} dryRun onConfirm={ok} onCancel={() => {}} />);

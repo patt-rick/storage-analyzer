@@ -47,7 +47,7 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
           {n} {noun(items)}{" "}
           {dryRun
             ? "will be checked; nothing will be deleted."
-            : "will be permanently deleted. They can be rebuilt, but not restored."}
+            : `will be permanently deleted. ${n === 1 ? "It" : "They"} can be rebuilt, but not restored.`}
         </p>
         {hasTool && (
           <p id={toolId}>
