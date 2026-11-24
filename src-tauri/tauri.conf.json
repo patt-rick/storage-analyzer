@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Storage Analyzer",
+  "productName": "Sweep",
   "version": "0.1.0",
-  "identifier": "com.storageanalyzer.app",
+  "identifier": "com.sweep.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Storage Analyzer",
+        "title": "Sweep",
         "width": 1100,
         "height": 720,
         "minWidth": 820,

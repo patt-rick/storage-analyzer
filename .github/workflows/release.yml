@@ -49,7 +49,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
-          releaseName: "Storage Analyzer ${{ github.event.inputs.tag || github.ref_name }}"
+          releaseName: "Sweep ${{ github.event.inputs.tag || github.ref_name }}"
           releaseBody: "Download the installer below. Requires the WebView2 runtime (preinstalled on Windows 10/11)."
           releaseDraft: false
           prerelease: false
