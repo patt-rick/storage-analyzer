@@ -80,6 +80,9 @@ pub struct CacheSpec {
     pre_tick: bool,
     /// Shown with a dry run's size when the clean may free much less.
     dry_run_note: Option<&'static str>,
+    /// Without a tool: the tool that re-downloads what Sweep deletes, named
+    /// in the row's note.
+    rebuilt_by: Option<&'static str>,
 }
 
 /// Node tools (npm, pnpm, Yarn, and corepack when it is the shim): code
@@ -116,6 +119,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: None,
     },
     CacheSpec {
         key: "pnpm",
@@ -136,6 +140,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: false,
         dry_run_note: Some("A prune frees only what no project uses, which may be much less than the store's size"),
+        rebuilt_by: None,
     },
     CacheSpec {
         key: "yarn",
@@ -157,6 +162,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: None,
     },
     CacheSpec {
         key: "cargo-registry-cache",
@@ -169,6 +175,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: Some("Cargo"),
     },
     CacheSpec {
         key: "cargo-registry-src",
@@ -181,6 +188,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: Some("Cargo"),
     },
     CacheSpec {
         key: "cargo-git-checkouts",
@@ -194,6 +202,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: true,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: Some("Cargo"),
     },
     CacheSpec {
         key: "gradle",
@@ -206,6 +215,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: Some("Gradle"),
     },
     CacheSpec {
         key: "pip",
@@ -226,6 +236,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: None,
     },
     CacheSpec {
         key: "nuget",
@@ -245,6 +256,7 @@ pub const CACHES: &[CacheSpec] = &[
         git_inside_ok: false,
         pre_tick: true,
         dry_run_note: None,
+        rebuilt_by: None,
     },
 ];
 
@@ -443,7 +455,9 @@ impl CacheSource {
 
     /// How the row will be cleaned, shown on it.
     fn note(&self, spec: &CacheSpec) -> Option<String> {
-        let t = spec.tool.as_ref()?;
+        let Some(t) = spec.tool.as_ref() else {
+            return spec.rebuilt_by.map(|who| format!("Sweep deletes this folder; {who} re-downloads what it needs"));
+        };
         Some(match self.tools.find(t.program) {
             Some(_) => format!("Cleaned with {} {}", t.program, t.args.join(" ")),
             None if spec.fallback_delete => format!("{} not found: Sweep deletes the folder", t.program),
@@ -967,7 +981,25 @@ mod tests {
         assert!(!npm.canonical.is_empty());
         assert!(!npm.pre_ticked);
         assert_eq!(npm.tick_reason.as_deref(), Some("Not measured yet"));
-        assert_eq!(row(&v, "cargo-registry-cache").note, None);
+        assert_eq!(
+            row(&v, "cargo-registry-cache").note.as_deref(),
+            Some("Sweep deletes this folder; Cargo re-downloads what it needs")
+        );
+    }
+
+    #[test]
+    fn caches_sweep_deletes_itself_say_so() {
+        let (_t, root) = tmp();
+        let e = temp_env(&root);
+        for d in ["registry/cache", "registry/src", "git/checkouts"] {
+            write(&root.join("me/.cargo").join(d).join("a"), 10);
+        }
+        write(&root.join("me/.gradle/caches/a"), 10);
+        let v = detect(&source(&e, tools(ALL_TOOLS).0, quiet()));
+        for k in ["cargo-registry-cache", "cargo-registry-src", "cargo-git-checkouts"] {
+            assert_eq!(row(&v, k).note.as_deref(), Some("Sweep deletes this folder; Cargo re-downloads what it needs"), "{k}");
+        }
+        assert_eq!(row(&v, "gradle").note.as_deref(), Some("Sweep deletes this folder; Gradle re-downloads what it needs"));
     }
 
     #[test]
