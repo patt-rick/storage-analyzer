@@ -13,6 +13,8 @@ use crate::clean;
 use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
 use crate::sources::project::{norm, SkipSet};
 use crate::store::{HistoryEntry, Settings, Store};
+
+const SETTINGS_UNREADABLE: &str = "Couldn't read settings, try again";
 use crate::sweep::{self, ScanInput, ScanSink};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,12 +112,13 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
-    blocking(state.inner().clone(), |st| Ok(st.store.load_settings())).await
+    blocking(state.inner().clone(), |st| st.settings()).await
 }
 
 #[tauri::command]
 pub async fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -> Result<(), String> {
     blocking(state.inner().clone(), move |st| {
+        let settings = settings.cleaned()?;
         st.store.save_settings(&settings).map_err(|e| e.to_string())
     })
     .await
@@ -125,10 +128,15 @@ pub async fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -
 /// sticks across reloads and restarts).
 #[tauri::command]
 pub async fn get_results(state: State<'_, Arc<AppState>>) -> Result<Option<ScanResult>, String> {
-    blocking(state.inner().clone(), |st| Ok(st.results())).await
+    blocking(state.inner().clone(), |st| st.results()).await
 }
 
 impl AppState {
+    /// Settings, or a refusal: never defaults standing in for unread exclusions.
+    fn settings(&self) -> Result<Settings, String> {
+        self.store.load_settings().map_err(|_| SETTINGS_UNREADABLE.to_string())
+    }
+
     /// The stored candidates for `ids` from scan `scan_id`, each once.
     fn select(&self, scan_id: &str, ids: Vec<String>) -> Result<Vec<Candidate>, String> {
         let wanted: HashSet<String> = ids.into_iter().collect();
@@ -151,18 +159,22 @@ impl AppState {
         Ok(cands)
     }
 
-    fn results(&self) -> Option<ScanResult> {
+    fn results(&self) -> Result<Option<ScanResult>, String> {
         let mut r = {
             let mut last = self.last.lock().unwrap();
             if last.is_none() {
                 *last = self.store.load_last_scan();
             }
-            last.clone()?
+            match last.clone() {
+                Some(r) => r,
+                None => return Ok(None),
+            }
         };
         // A scan saved before roots were de-duplicated may list a folder twice.
         let mut ids = HashSet::new();
         r.candidates.retain(|c| ids.insert(c.id.clone()));
-        let settings = self.store.load_settings();
+        // Without the exclusions, excluded rows would show as eligible.
+        let settings = self.settings()?;
         let skip = SkipSet::new(
             settings.path_exclusions.iter().map(PathBuf::from),
             &settings.name_exclusions,
@@ -177,7 +189,7 @@ impl AppState {
                 c.reason = Some("Excluded by you".into());
             }
         }
-        Some(r)
+        Ok(Some(r))
     }
 }
 
@@ -190,7 +202,7 @@ pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: Stri
     let idle = IdleOnDrop(st.clone());
     let cancel = Arc::new(AtomicBool::new(false));
     *st.cancel.lock().unwrap() = cancel.clone();
-    let settings = st.store.load_settings();
+    let settings = st.settings()?;
     std::thread::spawn(move || {
         let input = ScanInput {
             scan_id: scan_id.clone(),
@@ -237,9 +249,9 @@ pub async fn clean(
     st.claim(Busy::Cleaning)?;
     let idle = IdleOnDrop(st.clone());
     let cands = st.select(&scan_id, ids)?;
+    let settings = st.settings()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _idle = idle;
-        let settings = st.store.load_settings();
         // The mode the user confirmed, or dry run if settings say so: a
         // mismatch can only make the clean safer.
         let dry = dry_run || settings.dry_run;

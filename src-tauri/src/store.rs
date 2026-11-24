@@ -32,6 +32,26 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Trimmed, blank entries dropped; every root must be an absolute path
+    /// (`C:\code`, `\srv\share`), never relative to the working folder.
+    pub fn cleaned(self) -> Result<Settings, String> {
+        let tidy = |v: Vec<String>| -> Vec<String> {
+            v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from).collect()
+        };
+        let roots = tidy(self.roots);
+        if let Some(bad) = roots.iter().find(|r| !Path::new(r).is_absolute()) {
+            return Err(format!("Not a full folder path: {bad}"));
+        }
+        Ok(Settings {
+            roots,
+            name_exclusions: tidy(self.name_exclusions),
+            path_exclusions: tidy(self.path_exclusions),
+            ..self
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
@@ -58,8 +78,10 @@ impl Store {
         self.dir.join(name)
     }
 
-    pub fn load_settings(&self) -> Settings {
-        load_json(&self.file("settings.json")).unwrap_or_default()
+    /// Missing or corrupt (backed up) -> defaults. Any other read error is
+    /// returned: scanning with defaults would drop the user's exclusions.
+    pub fn load_settings(&self) -> io::Result<Settings> {
+        Ok(load_json(&self.file("settings.json"))?.unwrap_or_default())
     }
 
     pub fn save_settings(&self, s: &Settings) -> io::Result<()> {
@@ -67,7 +89,7 @@ impl Store {
     }
 
     pub fn load_last_scan(&self) -> Option<ScanResult> {
-        load_json(&self.file("last-scan.json"))
+        load_json(&self.file("last-scan.json")).ok().flatten()
     }
 
     pub fn save_last_scan(&self, r: &ScanResult) -> io::Result<()> {
@@ -95,21 +117,18 @@ fn backup_path(path: &Path) -> PathBuf {
     PathBuf::from(bak)
 }
 
-/// Missing file -> None. Anything else that stops us using the file (read
-/// error, invalid UTF-8, bad JSON) -> the original is preserved as `.bak`
-/// before None is returned, so a later save of defaults cannot destroy it.
-fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+/// Missing file -> `Ok(None)`. Unreadable right now (locked, denied) ->
+/// `Err`, file untouched. Unusable content (invalid UTF-8, bad JSON) -> the
+/// original is preserved as `.bak` and `Ok(None)` returned, so a later save of
+/// defaults cannot destroy it.
+fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(_) => {
-            // Locked / unreadable right now: keep a copy if we can.
-            let _ = fs::copy(path, backup_path(path));
-            return None;
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(v) => Some(v),
+        Ok(v) => Ok(Some(v)),
         Err(_) => {
             // Write the bytes we already hold, so this works even if the
             // rename would fail; then move the corrupt file out of the way.
@@ -117,7 +136,7 @@ fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
             if fs::write(&bak, &bytes).is_ok() {
                 let _ = fs::remove_file(path);
             }
-            None
+            Ok(None)
         }
     }
 }
@@ -157,12 +176,12 @@ mod tests {
     fn settings_round_trip_and_default() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path().join("Sweep"));
-        assert_eq!(s.load_settings().age_days, 30);
-        let mut v = s.load_settings();
+        assert_eq!(s.load_settings().unwrap().age_days, 30);
+        let mut v = s.load_settings().unwrap();
         v.dry_run = true;
         v.path_exclusions = vec![r"C:\keep".into()];
         s.save_settings(&v).unwrap();
-        assert_eq!(s.load_settings(), v);
+        assert_eq!(s.load_settings().unwrap(), v);
     }
 
     #[test]
@@ -170,7 +189,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path().to_path_buf());
         fs::write(t.path().join("settings.json"), "{not json").unwrap();
-        assert_eq!(s.load_settings().age_days, 30);
+        assert_eq!(s.load_settings().unwrap().age_days, 30);
         assert!(t.path().join("settings.json.bak").exists());
     }
 
@@ -182,8 +201,51 @@ mod tests {
         bytes.extend_from_slice(&[0xff, 0xfe]);
         bytes.extend_from_slice(br#"]}"#);
         fs::write(t.path().join("settings.json"), &bytes).unwrap();
-        assert_eq!(s.load_settings().age_days, 30);
+        assert_eq!(s.load_settings().unwrap().age_days, 30);
         assert_eq!(fs::read(t.path().join("settings.json.bak")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn unreadable_settings_are_an_error_not_defaults() {
+        // A read error (here: a folder in the way; in life, an AV lock) must
+        // never be mistaken for "no exclusions".
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        fs::create_dir(t.path().join("settings.json")).unwrap();
+        assert!(s.load_settings().is_err());
+        assert!(t.path().join("settings.json").is_dir(), "left alone");
+    }
+
+    #[test]
+    fn missing_settings_are_defaults() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().join("nope"));
+        assert_eq!(s.load_settings().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn cleaned_settings_trim_and_drop_blanks() {
+        let v = Settings {
+            roots: vec![r" C:\code ".into(), "".into(), "  ".into()],
+            name_exclusions: vec![" keep ".into(), " ".into()],
+            path_exclusions: vec![concat!("\t", r"D:\x", "\t").into(), "".into()],
+            age_days: 7,
+            dry_run: true,
+        }
+        .cleaned()
+        .unwrap();
+        assert_eq!(v.roots, vec![r"C:\code".to_string()]);
+        assert_eq!(v.name_exclusions, vec!["keep".to_string()]);
+        assert_eq!(v.path_exclusions, vec![r"D:\x".to_string()]);
+        assert_eq!((v.age_days, v.dry_run), (7, true));
+    }
+
+    #[test]
+    fn relative_roots_are_rejected() {
+        for bad in ["code", r"\code", "C:code", r"..\x"] {
+            let v = Settings { roots: vec![bad.into()], ..Settings::default() };
+            assert!(v.cleaned().is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -215,7 +277,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path().to_path_buf());
         fs::write(t.path().join("settings.json"), r#"{"dryRun":true}"#).unwrap();
-        let v = s.load_settings();
+        let v = s.load_settings().unwrap();
         assert!(v.dry_run);
         assert_eq!(v.age_days, 30);
     }
