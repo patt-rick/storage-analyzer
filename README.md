@@ -1,71 +1,36 @@
-# Storage Analyzer
+# Sweep
 
-A small cross-platform desktop app (Rust + Tauri 2) that scans a drive or folder
-and shows what's taking up space, so you can find large items and jump straight to
-them in your file manager.
+A Windows app that finds everything your dev projects can rebuild (`node_modules`,
+`target`, `.next`, `dist`, `build`, `.gradle`, `__pycache__`, `.venv`) and gives
+the space back in one click.
 
-## Features
+## Clean tab
 
-- **Pick a drive or folder** and scan it (parallel, with a live progress bar).
-- **Folder tree** — sortable, largest-first, with size bars; drill in by clicking.
-- **Treemap** — proportional rectangles for the current folder; click to drill in.
-- **Largest files** — the biggest individual files anywhere in the scan.
-- **By type** — usage grouped into categories (Video, Images, Documents, …).
-- **Open in Explorer** — right-click any item to reveal it in your file manager.
+Scan your project folders, review the candidates (sizes count hard links once),
+tick what you want gone and confirm. Safe, clearly-rebuildable items are
+pre-ticked; every other row says why it isn't.
 
-Symlinks/junctions are not followed (no cycles or double-counting), and folders
-that can't be read are skipped and counted rather than failing the scan.
+## Safety
 
-## Prerequisites
+A folder is only offered when its project marker sits beside it (`package.json`,
+`Cargo.toml`, ...), it isn't a link, it isn't under a protected or tool folder,
+and git tracks nothing inside it (and it contains no nested `.git`). Every check
+runs again just before deleting. Links inside a deleted folder are removed as
+links; their targets are never touched.
 
-- [Rust](https://rustup.rs/) (stable) and Cargo
-- [Node.js](https://nodejs.org/) 18+ and npm
-- On Windows: **WebView2** runtime (preinstalled on Windows 10/11) and the MSVC
-  build tools.
+Deletes are permanent (not sent to the Recycle Bin). Turn on **Dry run** in
+Settings to see what would be deleted without deleting anything.
+
+Settings are stored in `%APPDATA%\Sweep`.
 
 ## Develop
 
-```bash
-npm install
-npm run tauri dev
-```
+    npm install
+    npm run tauri dev
 
-## Build a release binary
+Tests: `npm test` and `cd src-tauri && cargo test` (needs `git` on PATH).
 
-```bash
-npm run tauri build
-```
+## Design
 
-The installer/executable is emitted under `src-tauri/target/release/`.
-
-## Tests
-
-Rust unit tests cover size aggregation, the extension→category mapping, and
-largest-files selection:
-
-```bash
-cd src-tauri && cargo test
-```
-
-## Architecture
-
-The Rust backend scans into an in-memory nested size tree held in Tauri managed
-state; the frontend (vanilla TypeScript) drives the scan and then issues lazy
-query commands (`get_children`, `get_treemap`, `get_largest_files`,
-`get_type_breakdown`) against that tree. Scanning is parallel (`rayon`) with
-lock-free atomic progress counters emitted as `scan-progress` events.
-
-See the design spec and implementation plan under `docs/superpowers/` for details.
-```
-src-tauri/src/
-  model.rs       serde data types
-  categories.rs  extension -> category mapping
-  scan.rs        parallel recursive tree builder
-  queries.rs     read queries over the tree
-  commands.rs    Tauri commands + managed state
-  drives.rs      drive enumeration / free-space (sysinfo)
-src/
-  api.ts         typed invoke() wrappers + event listeners
-  main.ts        bootstrap and wiring
-  views/         tree, treemap, largest, bytype panels
-```
+See `docs/superpowers/specs/2026-11-24-sweep-design.md` and the plans in
+`docs/superpowers/plans/`.
