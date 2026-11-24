@@ -15,6 +15,7 @@ mod rules;
 mod safety;
 mod scan;
 mod size;
+mod store;
 mod sources;
 
 use commands::SharedScan;
