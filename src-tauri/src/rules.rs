@@ -78,6 +78,16 @@ const NEVER_DESCEND: &[&str] = &[
     "system volume information",
 ];
 
+/// A folder holding a `conda-meta` folder is a conda install or environment
+/// (`anaconda3`, `envs\py311`): a tool install, not a project. Its
+/// `Lib\...\__pycache__` folders belong to it, so the walker never goes in.
+pub const CONDA_META: &str = "conda-meta";
+
+/// Does a folder with these subfolder names belong to a tool install?
+pub fn is_tool_install<'a>(subfolder_names: impl IntoIterator<Item = &'a str>) -> bool {
+    subfolder_names.into_iter().any(|n| n.eq_ignore_ascii_case(CONDA_META))
+}
+
 pub fn rule_for(name: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.folder.eq_ignore_ascii_case(name))
 }

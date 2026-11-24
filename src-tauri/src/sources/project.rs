@@ -209,7 +209,11 @@ pub fn find_candidates(
         let inside_never_descend = r
             .components()
             .any(|c| rules::never_descend(&c.as_os_str().to_string_lossy()));
-        if skip.skips_path(&r) || inside_never_descend || platform::is_reparse(&r).unwrap_or(true) {
+        if skip.skips_path(&r)
+            || inside_never_descend
+            || inside_tool_install(&r)
+            || platform::is_reparse(&r).unwrap_or(true)
+        {
             return;
         }
         walk(&r, skip, cancel, stats, on_found);
@@ -222,6 +226,12 @@ fn under_link(p: &Path) -> bool {
     p.ancestors()
         .filter(|a| a.parent().is_some())
         .any(|a| platform::is_reparse(a).unwrap_or(true))
+}
+
+/// Is `p`, or a folder above it, a conda install or environment?
+fn inside_tool_install(p: &Path) -> bool {
+    p.ancestors()
+        .any(|a| fs::symlink_metadata(a.join(rules::CONDA_META)).is_ok_and(|m| m.is_dir() || m.is_symlink()))
 }
 
 fn walk(
@@ -255,6 +265,11 @@ fn walk(
             e.file_name().to_string_lossy().into_owned(),
             md.file_attributes(),
         ));
+    }
+    // A conda install or environment: nothing in it is a project's.
+    let dir_names = infos.iter().filter(|(_, _, a)| a & ATTR_DIRECTORY != 0).map(|(_, n, _)| n.as_str());
+    if rules::is_tool_install(dir_names) {
+        return;
     }
     let file_names: Vec<&str> = infos
         .iter()
@@ -514,6 +529,38 @@ mod tests {
         assert!(find(std::slice::from_ref(&root), &none()).is_empty());
         // A root inside one is not walked either.
         assert!(find(&[p.join("node_modules.heal-backup")], &none()).is_empty());
+    }
+
+    #[test]
+    fn never_enters_a_conda_install_or_environment() {
+        let (_t, root) = tmp();
+        // anaconda3 is a tool install: `conda-meta` sits directly inside it.
+        let conda = root.join("anaconda3");
+        fs::create_dir_all(conda.join("conda-meta")).unwrap();
+        write(&conda.join("Lib/json/__init__.py"), 2);
+        write(&conda.join("Lib/json/__pycache__/x.pyc"), 2);
+        write(&conda.join("pkg/package.json"), 2);
+        write(&conda.join("pkg/node_modules/a.js"), 2);
+        // An environment under it, reached as its own root, too.
+        let env = conda.join("envs").join("py311");
+        fs::create_dir_all(env.join("conda-meta")).unwrap();
+        write(&env.join("Lib/os.py"), 2);
+        write(&env.join("Lib/__pycache__/os.pyc"), 2);
+        // A real project beside it is still found.
+        let p = root.join("proj");
+        write(&p.join("app.py"), 2);
+        write(&p.join("__pycache__/app.pyc"), 2);
+        // A `conda-meta` deeper down doesn't hide the folder above it.
+        let q = root.join("q");
+        write(&q.join("app.py"), 2);
+        write(&q.join("__pycache__/app.pyc"), 2);
+        fs::create_dir_all(q.join("sub").join("conda-meta")).unwrap();
+        assert_eq!(
+            find(std::slice::from_ref(&root), &none()),
+            vec![p.join("__pycache__"), q.join("__pycache__")]
+        );
+        assert!(find(&[env.clone()], &none()).is_empty(), "a root that is a conda env");
+        assert!(find(&[env.join("Lib")], &none()).is_empty(), "a root inside a conda env");
     }
 
     #[test]
