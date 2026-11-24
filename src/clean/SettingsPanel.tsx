@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Settings } from "../api";
 
@@ -14,7 +14,10 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
   const [paths, setPaths] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  // The form only appears once the real settings loaded: editing defaults
+  // instead could overwrite the user's exclusions on Save.
+  const load = useCallback(() => {
+    setError(null);
     void api.getSettings().then(
       (v) => {
         setS(v);
@@ -24,6 +27,7 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
       (e) => setError(String(e)),
     );
   }, []);
+  useEffect(load, [load]);
 
   if (!s) {
     if (!error) return null;
@@ -34,6 +38,9 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
           <div className="error">{error}</div>
           <div className="modal-actions">
             <button onClick={() => onClose(null)}>Close</button>
+            <button className="primary" onClick={load}>
+              Retry
+            </button>
           </div>
         </div>
       </div>
