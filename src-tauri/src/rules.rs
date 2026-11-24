@@ -82,8 +82,16 @@ pub fn rule_for(name: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.folder.eq_ignore_ascii_case(name))
 }
 
+/// Renamed copies of a dependency folder (`node_modules.heal-backup`,
+/// `node_modules.orphaned-park-...`) left behind by package managers and
+/// repair tools: as much a dependency tree as the original.
+const NEVER_DESCEND_PREFIX: &str = "node_modules.";
+
 pub fn never_descend(name: &str) -> bool {
     NEVER_DESCEND.iter().any(|n| n.eq_ignore_ascii_case(name))
+        || name
+            .get(..NEVER_DESCEND_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(NEVER_DESCEND_PREFIX))
 }
 
 #[cfg(test)]
@@ -126,5 +134,15 @@ mod tests {
         assert!(never_descend("Site-Packages"));
         assert!(never_descend("$RECYCLE.BIN"));
         assert!(!never_descend("src"));
+    }
+
+    #[test]
+    fn renamed_node_modules_copies_are_never_descended_or_candidates() {
+        for n in ["node_modules.heal-backup", "NODE_MODULES.orphaned-park-41504-x", "node_modules."] {
+            assert!(never_descend(n), "{n}");
+            assert!(rule_for(n).is_none(), "{n}");
+        }
+        assert!(!never_descend("node_modules_old"));
+        assert!(!never_descend("my.node_modules.bak"));
     }
 }

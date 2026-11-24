@@ -325,6 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn never_enters_renamed_node_modules_copies() {
+        let (_t, root) = tmp();
+        let p = root.join("proj");
+        write(&p.join("package.json"), 2);
+        for copy in ["node_modules.heal-backup", "Node_Modules.orphaned-park-41504-abc"] {
+            let c = p.join(copy);
+            write(&c.join("pkg/package.json"), 2);
+            write(&c.join("pkg/node_modules/x/a.js"), 2);
+            write(&c.join("pkg/dist/index.js"), 2);
+        }
+        assert!(find(&[root.clone()], &none()).is_empty());
+        // A root inside one is not walked either.
+        assert!(find(&[p.join("node_modules.heal-backup")], &none()).is_empty());
+    }
+
+    #[test]
     fn skips_tool_areas_in_any_profile() {
         let (_t, root) = tmp();
         // root plays C:\Users; "alice" and "bob" are profiles.

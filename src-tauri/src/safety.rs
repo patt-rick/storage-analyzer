@@ -146,6 +146,19 @@ mod tests {
     }
 
     #[test]
+    fn inside_renamed_node_modules_copy_is_not_eligible() {
+        let (_t, root) = tmp();
+        let pkg = root.join("p/node_modules.heal-backup/pkg");
+        write(&pkg.join("package.json"), 2);
+        write(&pkg.join("node_modules/a.js"), 2);
+        write(&pkg.join("dist/a.js"), 2);
+        for c in ["node_modules", "dist"] {
+            let a = assess(&pkg.join(c), &none(), &GitCache::default());
+            assert!(a.eligible.unwrap_err().contains("dependency"), "{c}");
+        }
+    }
+
+    #[test]
     fn vanished_marker_is_not_eligible() {
         let (_t, root) = tmp();
         write(&root.join("p/node_modules/a.js"), 2);
