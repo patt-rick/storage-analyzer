@@ -10,8 +10,10 @@
 //! every entry on the volume), so the common exact-match case is written to
 //! allocate nothing: `eq_ignore_ascii_case` compares in place and its built-in
 //! length check rejects differently-sized names in O(1). Only the rarer glob
-//! path allocates a lowercased buffer. Case-folding is ASCII — sufficient for
-//! Windows system names and the gitignore-style patterns users actually type.
+//! path allocates a lowercased buffer. Case-folding is ASCII, except that
+//! exact patterns with a non-ASCII letter (`École`) are also compared with a
+//! Unicode fold, for non-ASCII names only: exclusions protect folders from
+//! deletion, and an ASCII fold would let `école` on disk slip past `École`.
 
 /// A compiled set of exclusion patterns. Build once, query per directory entry.
 #[derive(Default)]
@@ -19,6 +21,8 @@ pub struct Excluder {
     /// Patterns with no wildcards, kept in their original case and compared
     /// via `eq_ignore_ascii_case` (no per-query allocation).
     exact: Vec<String>,
+    /// Exact patterns containing non-ASCII, as (lowercase, uppercase).
+    exact_unicode: Vec<(String, String)>,
     /// Lowercased patterns containing `*`/`?`, as char vectors so glob matching
     /// never re-allocates the pattern per query.
     globs: Vec<Vec<char>>,
@@ -28,6 +32,7 @@ impl Excluder {
     /// Compile patterns. Blank/whitespace-only patterns are ignored.
     pub fn new(patterns: &[String]) -> Self {
         let mut exact = Vec::new();
+        let mut exact_unicode = Vec::new();
         let mut globs = Vec::new();
         for p in patterns {
             let p = p.trim();
@@ -37,10 +42,13 @@ impl Excluder {
             if p.contains('*') || p.contains('?') {
                 globs.push(p.to_lowercase().chars().collect());
             } else {
+                if !p.is_ascii() {
+                    exact_unicode.push((p.to_lowercase(), p.to_uppercase()));
+                }
                 exact.push(p.to_string());
             }
         }
-        Excluder { exact, globs }
+        Excluder { exact, exact_unicode, globs }
     }
 
     /// Does `name` match any pattern? Returns false cheaply for an empty matcher.
@@ -48,6 +56,14 @@ impl Excluder {
         // Exact patterns: allocation-free, length-prefiltered comparison.
         if self.exact.iter().any(|p| p.eq_ignore_ascii_case(name)) {
             return true;
+        }
+        // Equal if either the lowercase or the uppercase forms agree
+        // (permissive: a false match only protects a folder).
+        if !self.exact_unicode.is_empty() && !name.is_ascii() {
+            let (lo, up) = (name.to_lowercase(), name.to_uppercase());
+            if self.exact_unicode.iter().any(|(l, u)| *l == lo || *u == up) {
+                return true;
+            }
         }
         if self.globs.is_empty() {
             return false;
@@ -94,6 +110,16 @@ mod tests {
 
     fn ex(pats: &[&str]) -> Excluder {
         Excluder::new(&pats.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn non_ascii_exact_match_folds_case() {
+        let e = ex(&["École", "Über"]);
+        assert!(e.matches("école"));
+        assert!(e.matches("ÉCOLE"));
+        assert!(e.matches("über"));
+        assert!(!e.matches("Ecole"));
+        assert!(!e.matches("Übersicht"));
     }
 
     #[test]

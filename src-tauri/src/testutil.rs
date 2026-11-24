@@ -32,6 +32,9 @@ pub fn env_read_guard() -> Option<RwLockReadGuard<'static, ()>> {
 
 /// Run `f` with environment variable `k` set to `v`, restoring the previous
 /// value afterwards (even on panic), while no other test spawns git.
+/// `f` must spawn git only on this thread (work handed to rayon or other
+/// threads would wait for the read side forever), and `with_env` must not
+/// be nested.
 pub fn with_env<R>(k: &str, v: impl AsRef<OsStr>, f: impl FnOnce() -> R) -> R {
     struct Restore(String, Option<OsString>);
     impl Drop for Restore {
@@ -127,8 +130,9 @@ fn test_root() -> PathBuf {
 }
 
 /// The 8.3 short form of an existing path (unchanged if the volume makes no
-/// short names).
+/// short names). ASCII paths only: `cmd` prints in the console code page.
 pub fn short_path(p: &Path) -> PathBuf {
+    assert!(p.to_string_lossy().is_ascii(), "short_path needs an ASCII path: {}", p.display());
     let out = Command::new("cmd")
         .raw_arg(format!(r#"/C for %I in ("{}") do @echo %~sI"#, p.display()))
         .output()

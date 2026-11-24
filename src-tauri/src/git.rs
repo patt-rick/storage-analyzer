@@ -128,8 +128,9 @@ fn rel_to_top(top: &Path, path: &Path) -> Result<String, String> {
 /// so a path with any non-ASCII character is checked against the whole
 /// listing instead, comparing components with a Unicode case fold. An ASCII
 /// path can only name the same NTFS folder as an index entry that is ASCII
-/// too (NTFS doesn't fold `ſ`, `ı` or `K` onto ASCII), so the pathspec is
-/// enough there.
+/// too (NTFS doesn't fold `ſ`, `ı`, `K`, `İ` or `ß` onto ASCII; checked on
+/// NTFS only, other file systems are assumed to be no looser), so the
+/// pathspec is enough there.
 pub fn tracks_anything(top: &Path, path: &Path) -> Result<bool, String> {
     let rel = rel_to_top(top, path)?;
     let spec = format!(":(top,icase){rel}");

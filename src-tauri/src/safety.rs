@@ -378,7 +378,7 @@ mod tests {
             return;
         }
         let a = assess(&nm.join("pkg").join("dist"), &none(), &GitCache::default());
-        assert!(a.eligible.is_err(), "{:?}", a.eligible);
+        assert!(a.eligible.unwrap_err().contains("dependency"));
     }
 
     #[test]
@@ -393,7 +393,7 @@ mod tests {
         }
         let skip = SkipSet::new(Vec::<PathBuf>::new(), &["keepthisone".to_string()], None);
         let a = assess(&keep.join("p").join("node_modules"), &skip, &GitCache::default());
-        assert!(a.eligible.is_err(), "{:?}", a.eligible);
+        assert!(a.eligible.unwrap_err().contains("Excluded"));
     }
 
     #[test]
