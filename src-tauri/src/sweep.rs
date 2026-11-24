@@ -388,4 +388,49 @@ mod tests {
         let ids: Vec<&str> = r.candidates.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec![outer.id.as_str()]);
     }
+
+    #[test]
+    fn caches_are_checked_regardless_of_roots_and_sized_after_projects() {
+        use crate::proc::{Output, ProcError, Tools};
+        use crate::running::{ProcInfo, Processes};
+        use crate::sources::caches::{CacheEnv, CacheSource};
+
+        struct PnpmOnly;
+        impl Tools for PnpmOnly {
+            fn find(&self, name: &str) -> Option<PathBuf> {
+                (name == "pnpm").then(|| PathBuf::from(r"C:\fake\pnpm.cmd"))
+            }
+            fn run(&self, _: &Path, _: &[String], _: &Path, _: &[(&str, &str)], _: &[&str]) -> Result<Output, ProcError> {
+                Err(ProcError::NotFound)
+            }
+        }
+        struct NoneRunning;
+        impl Processes for NoneRunning {
+            fn snapshot(&self) -> Result<Vec<ProcInfo>, String> {
+                Ok(vec![])
+            }
+        }
+
+        let (_t, root) = tmp();
+        let store_file = root.join("Local/pnpm/store/v3/files/00/a");
+        write(&store_file, 100_000);
+        write(&root.join("work/p/package.json"), 2);
+        fs::create_dir_all(root.join("work/p/node_modules/.pnpm")).unwrap();
+        fs::hard_link(&store_file, root.join("work/p/node_modules/.pnpm/a")).unwrap();
+
+        let mut inp = input(&root.join("work"));
+        inp.sources.push(Box::new(CacheSource::new(
+            CacheEnv { local_app_data: Some(root.join("Local")), ..CacheEnv::default() },
+            SkipSet::user_only(&[], &[]),
+            Box::new(PnpmOnly),
+            Box::new(NoneRunning),
+        )));
+        let r = run_scan(&inp, &AtomicBool::new(false), &VecSink::default());
+        let nm = r.candidates.iter().find(|c| c.kind == CandidateKind::ProjectFolder).unwrap();
+        let store = r.candidates.iter().find(|c| c.id == "cache:pnpm").expect("cache found outside the roots");
+        assert!(nm.size.unwrap() >= 100_000, "the shared file counts toward the project");
+        assert!(store.size.unwrap() < 100_000, "and not again toward the store");
+        assert!(store.eligible, "{:?}", store.reason);
+        assert!(!store.pre_ticked);
+    }
 }

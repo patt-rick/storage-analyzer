@@ -232,7 +232,6 @@ fn wait_output(mut cmd: Command, timeout: Duration, after_exit: AfterExit) -> Re
 }
 
 /// How long a cache-cleaning tool may run (spec: clean commands, 15 min).
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Find `name` on `PATH`: in each folder in turn, `name.exe`, then
@@ -240,12 +239,10 @@ pub const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// This is Sweep's own order, not a command prompt's (which follows
 /// `PATHEXT`: `.bat` before `.cmd`). Only the entries `search_path` keeps are
 /// searched.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn which(name: &str) -> Option<PathBuf> {
     which_in(name, &std::env::var_os("PATH")?)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn which_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     search_path(path_var)
         .into_iter()
@@ -256,7 +253,6 @@ pub fn which_in(name: &str, path_var: &OsStr) -> Option<PathBuf> {
 /// The `PATH` entries Sweep searches, and the only ones a tool inherits:
 /// absolute (a relative entry would resolve against the working folder), not
 /// inside a project (`inside_a_project`) and not a virtualenv's folder.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn search_path(path_var: &OsStr) -> Vec<PathBuf> {
     std::env::split_paths(path_var)
         .filter(|d| d.is_absolute() && !inside_a_project(d) && !in_a_virtualenv(d))
@@ -266,7 +262,6 @@ fn search_path(path_var: &OsStr) -> Vec<PathBuf> {
 /// `PATH` for a tool: `search_path`'s entries, so a shim's own `node`
 /// lookup can't reach `node_modules\.bin`. An entry that can't be written
 /// back into a `PATH` (a `;` or `"` in it) is left out.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn tool_path(path_var: Option<&OsStr>) -> OsString {
     let entries = path_var.map(search_path).unwrap_or_default();
     let ok = entries.into_iter().filter(|d| {
@@ -279,7 +274,6 @@ fn tool_path(path_var: Option<&OsStr>) -> OsString {
 /// A `PATH` entry that is repository content: a `node_modules` folder
 /// (`npm run` puts `node_modules\.bin` first) or a virtualenv (`.venv`,
 /// `venv`). A tool found there could be a project's own script.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn inside_a_project(dir: &Path) -> bool {
     dir.components().any(|c| {
         let n = c.as_os_str().to_string_lossy();
@@ -289,7 +283,6 @@ fn inside_a_project(dir: &Path) -> bool {
 
 /// A virtualenv's `Scripts` folder, whatever the env is called: its parent
 /// holds `pyvenv.cfg`. If that can't be checked, it counts as one.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn in_a_virtualenv(dir: &Path) -> bool {
     dir.parent().is_some_and(|p| {
         !std::fs::symlink_metadata(p.join("pyvenv.cfg")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -298,7 +291,6 @@ fn in_a_virtualenv(dir: &Path) -> bool {
 
 /// Is there a program here? Only "not found" means no: any other error
 /// counts as present, so the clean fails instead of deleting by hand.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn present(file: std::io::Result<bool>) -> bool {
     match file {
         Ok(is_file) => is_file,
@@ -311,7 +303,6 @@ fn present(file: std::io::Result<bool>) -> bool {
 /// Like `git.rs` with `GIT_*`: a whole family is removed, not a hand-written
 /// list, so a variable nobody thought of can't reach the tool. A matching
 /// name that isn't valid Unicode can't be removed by name: `Err`.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn names_with_prefixes(
     vars: impl IntoIterator<Item = OsString>,
     prefixes: &[&str],
@@ -337,7 +328,6 @@ pub fn names_with_prefixes(
 
 /// A `.cmd`/`.bat` program, which std runs through `cmd.exe`. Like std,
 /// trailing dots and spaces are ignored (`x.cmd.` and `x.cmd ` are batch).
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn is_batch(program: &Path) -> bool {
     let Some(name) = program.file_name() else { return false };
     let name = name.to_string_lossy();
@@ -347,7 +337,6 @@ fn is_batch(program: &Path) -> bool {
 
 /// Finding and running the tools that clean caches. A trait so tests can
 /// stand in for npm, pnpm, yarn, pip and dotnet.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub trait Tools: Send + Sync {
     fn find(&self, name: &str) -> Option<PathBuf>;
     /// Run `program` (a path from `find`) in `cwd` with `TOOL_TIMEOUT`, no
@@ -365,7 +354,6 @@ pub trait Tools: Send + Sync {
     ) -> Result<Output, ProcError>;
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub struct SystemTools;
 
 impl Tools for SystemTools {
@@ -390,7 +378,6 @@ fn refuse(why: &str) -> ProcError {
 }
 
 /// `SystemTools::run` with the inherited `PATH` passed in (`path_var`).
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn run_tool(
     program: &Path,
     args: &[String],

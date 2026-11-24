@@ -249,12 +249,12 @@ impl<'a> HistoryLog<'a> {
         HistoryLog { store, lock: Mutex::new(()), warned: AtomicBool::new(false) }
     }
 
-    fn record(&self, r: &CleanItemResult, dry_run: bool) -> Option<String> {
+    fn record(&self, path: &str, r: &CleanItemResult, dry_run: bool) -> Option<String> {
         let written = {
             let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             self.store.append_history(&[HistoryEntry {
                 at: now_secs(),
-                path: r.id.clone(),
+                path: path.to_string(),
                 outcome: r.outcome.clone(),
                 dry_run,
             }])
@@ -418,6 +418,15 @@ pub fn scan_cancel(state: State<'_, Arc<AppState>>) {
     state.cancel.lock().unwrap().store(true, Ordering::Relaxed);
 }
 
+/// What a history line records for an item: its folder's path (a cache's id
+/// is `cache:<name>`, not a path).
+fn history_path(cands: &[Candidate], id: &str) -> String {
+    cands
+        .iter()
+        .find(|c| c.id == id)
+        .map_or_else(|| id.to_string(), |c| c.path.clone())
+}
+
 /// Clean items of the last scan, by id. Paths are never taken from the
 /// caller: every item comes from the backend's own copy of that scan.
 #[tauri::command]
@@ -449,7 +458,7 @@ pub async fn clean(
         // arrive after the reply and never be shown.
         let notes = Mutex::new(Vec::new());
         let results = clean::run_clean(&cands, &|git: &Arc<GitCache>| st.sources_now(git), &stop, dry, &|r| {
-            if let Some(note) = history.record(r, dry) {
+            if let Some(note) = history.record(&history_path(&cands, &r.id), r, dry) {
                 notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
             st.clean_item_done();
@@ -741,12 +750,12 @@ mod tests {
         let store = Store::new(blocked);
         let log = HistoryLog::new(&store);
         let r = CleanItemResult { id: "p".into(), outcome: CleanOutcome::Freed { bytes: 1 } };
-        let first = log.record(&r, false);
+        let first = log.record("p", &r, false);
         assert!(first.as_deref().is_some_and(|m| m.contains("history")), "{first:?}");
-        assert_eq!(log.record(&r, false), None, "reported once per clean");
+        assert_eq!(log.record("p", &r, false), None, "reported once per clean");
 
         let ok = Store::new(t.path().join("ok"));
-        assert_eq!(HistoryLog::new(&ok).record(&r, false), None);
+        assert_eq!(HistoryLog::new(&ok).record("p", &r, false), None);
         assert!(t.path().join("ok/history.jsonl").exists());
     }
 
@@ -756,5 +765,55 @@ mod tests {
         let (_s, st) = state_with(scan(vec![root.clone()]));
         assert!(st.select("s1", vec!["nope".into()]).is_err());
         assert!(st.select("old", vec![]).is_err());
+    }
+
+    fn npm_cache_row(path: &str) -> Candidate {
+        Candidate {
+            id: "cache:npm".into(),
+            kind: crate::model::CandidateKind::Cache,
+            path: path.into(),
+            folder: "npm cache".into(),
+            project: "Global caches".into(),
+            size: Some(10),
+            badge: crate::git::GitBadge::NotApplicable,
+            last_touched: None,
+            eligible: true,
+            reason: None,
+            note: None,
+            pre_ticked: false,
+            tick_reason: None,
+            canonical: path.into(),
+        }
+    }
+
+    #[test]
+    fn results_keep_cache_rows_unless_the_user_excluded_them() {
+        // The real npm-cache location sits in AppData, protected for project
+        // folders: that protection must not mark cache rows "Excluded by you".
+        let local = std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA set");
+        let path = format!(r"{local}\npm-cache");
+        let r = ScanResult {
+            scan_id: "s1".into(),
+            started_at: 0,
+            finished_at: Some(1),
+            candidates: vec![npm_cache_row(&path)],
+            skipped_dirs: 0,
+            cancelled: false,
+        };
+        let (_s, st) = state_with(r);
+        st.store.save_settings(&Settings::default()).unwrap();
+        assert!(st.results().unwrap().unwrap().candidates[0].eligible);
+        let excluded = Settings { path_exclusions: vec![path.clone()], ..Settings::default() };
+        st.store.save_settings(&excluded).unwrap();
+        let c = &st.results().unwrap().unwrap().candidates[0];
+        assert!(!c.eligible);
+        assert_eq!(c.reason.as_deref(), Some("Excluded by you"));
+    }
+
+    #[test]
+    fn history_records_the_folder_path_not_the_id() {
+        let c = npm_cache_row(r"C:\L\npm-cache");
+        assert_eq!(history_path(&[c], "cache:npm"), r"C:\L\npm-cache");
+        assert_eq!(history_path(&[], "x"), "x");
     }
 }

@@ -3,7 +3,6 @@
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     /// Lowercase executable name, e.g. `cargo.exe`.
@@ -13,13 +12,11 @@ pub struct ProcInfo {
     pub cmd: Option<String>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub trait Processes: Send + Sync {
     /// Every running process. `Err` when the list can't be read.
     fn snapshot(&self) -> Result<Vec<ProcInfo>, String>;
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub struct SystemProcesses;
 
 impl Processes for SystemProcesses {

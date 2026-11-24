@@ -42,7 +42,6 @@ pub fn delete_counted(path: &Path, before: u64) -> CleanOutcome {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 static ASIDE: AtomicU64 = AtomicU64::new(0);
 
 /// A free sibling name to move `name` aside to:
@@ -50,7 +49,6 @@ static ASIDE: AtomicU64 = AtomicU64::new(0);
 /// an earlier run (same pid after a reboot) apart; the counter moves past any
 /// name already taken, so an existing entry is never replaced. A name whose
 /// presence can't be read counts as taken. `None` if no free name is found.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn aside_path(parent: &Path, name: &OsStr, stamp: u64, counter: &AtomicU64) -> Option<PathBuf> {
     let pid = std::process::id();
     (0..1000).find_map(|_| {
@@ -63,7 +61,6 @@ fn aside_path(parent: &Path, name: &OsStr, stamp: u64, counter: &AtomicU64) -> O
 
 /// Why the first rename failed. Only errors that mean "something has it
 /// open" are reported as in use.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn move_aside_error(e: &io::Error) -> String {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
@@ -79,7 +76,6 @@ fn move_aside_error(e: &io::Error) -> String {
 
 /// Move `aside` back to `path` after a check failed, and skip with `why`.
 /// If it can't go back, the reason says where it now is.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 fn put_back(aside: &Path, path: &Path, why: &str) -> CleanOutcome {
     match fs::rename(aside, path) {
         Ok(()) => CleanOutcome::Skipped { reason: why.into() },
@@ -94,7 +90,6 @@ fn put_back(aside: &Path, path: &Path, why: &str) -> CleanOutcome {
 /// moved copy. If something inside is in use, the rename fails and nothing is
 /// touched. A delete that stops part-way leaves only the moved-aside copy,
 /// never a half-emptied cache at the tool's path.
-#[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
 pub fn delete_moved_aside(path: &Path, before: u64) -> CleanOutcome {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return CleanOutcome::Skipped { reason: "Not a folder Sweep can move".into() };

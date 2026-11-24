@@ -27,7 +27,6 @@ pub struct Measured {
     pub unreadable: u64,
     /// Links (junctions, symlinks, mount points) met inside: counted, never
     /// followed. A tool cleaning the folder might follow them.
-    #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
     pub links: u64,
 }
 

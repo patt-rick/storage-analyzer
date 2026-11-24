@@ -1,6 +1,5 @@
 //! Where candidates come from. Each source finds its own candidates, says
 //! what a fresh measurement rules out, and re-checks and cleans its own items.
-#[allow(dead_code)] // step 2: used from Task 8 (test builds too, until then)
 pub mod caches;
 pub mod project;
 
@@ -58,14 +57,18 @@ pub fn source_for(sources: &[Box<dyn Source>], kind: CandidateKind) -> Option<&d
     sources.iter().find(|s| s.kind() == kind).map(|s| s.as_ref())
 }
 
-/// The sources for a real scan or clean, from the user's settings. `git` is
-/// shared by every build during one clean (`Arc::default()` for a scan).
+/// The sources for a real scan or clean, from the user's settings. Caches
+/// are checked whatever the roots are. `git` is shared by every build
+/// during one clean (`Arc::default()` for a scan).
 pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
-    vec![Box::new(project::ProjectSource::new(
-        settings.roots.iter().map(PathBuf::from).collect(),
-        SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
-        git,
-    ))]
+    vec![
+        Box::new(project::ProjectSource::new(
+            settings.roots.iter().map(PathBuf::from).collect(),
+            SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
+            git,
+        )),
+        Box::new(caches::CacheSource::standard(settings)),
+    ]
 }
 
 /// Project folders only, for tests.

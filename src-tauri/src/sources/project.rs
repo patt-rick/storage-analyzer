@@ -134,7 +134,6 @@ impl SkipSet {
     /// Only the user's own exclusions: no protected roots, no tool areas. For
     /// sources allowed into tool areas at exact known locations (caches);
     /// never for the project walker.
-    #[cfg_attr(not(test), allow(dead_code))] // step 2: used from Task 8
     pub fn user_only(path_exclusions: &[String], name_exclusions: &[String]) -> Self {
         SkipSet::new(user_paths(path_exclusions), name_exclusions, None)
     }
