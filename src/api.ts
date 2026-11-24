@@ -1,67 +1,90 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export interface DriveInfo {
-  name: string;
-  total: number;
-  free: number;
-}
-export interface ScanSummary {
-  root_path: string;
-  total_bytes: number;
-  item_count: number;
-  inaccessible: number;
-  excluded: number;
-  drive_total: number;
-  drive_free: number;
-}
-export interface NodeView {
-  name: string;
+export type GitBadge = "clean" | "dirty" | "noGit" | "unknown";
+
+export interface Candidate {
+  id: string;
+  kind: "projectFolder";
   path: string;
-  size: number;
-  is_dir: boolean;
-  child_count: number;
-}
-export interface TreemapItem {
-  name: string;
-  path: string;
-  size: number;
-  is_dir: boolean;
-}
-export interface FileView {
-  name: string;
-  path: string;
-  size: number;
-}
-export interface CategoryUsage {
-  category: string;
-  bytes: number;
-  count: number;
-}
-export interface ScanProgress {
-  files: number;
-  bytes: number;
-  inaccessible: number;
-  excluded: number;
-  done: boolean;
+  folder: string;
+  project: string;
+  size: number | null;
+  badge: GitBadge;
+  lastTouched: number | null;
+  eligible: boolean;
+  reason: string | null;
+  note: string | null;
+  preTicked: boolean;
+  tickReason: string | null;
+  canonical: string;
 }
 
-export const listDrives = () => invoke<DriveInfo[]>("list_drives");
-export const scan = (path: string, excludes: string[] = []) =>
-  invoke<ScanSummary>("scan", { path, excludes });
-export const getChildren = (path: string) =>
-  invoke<NodeView[]>("get_children", { path });
-export const getTreemap = (path: string) =>
-  invoke<TreemapItem[]>("get_treemap", { path });
-export const getLargestFiles = (limit: number) =>
-  invoke<FileView[]>("get_largest_files", { limit });
-export const getTypeBreakdown = () =>
-  invoke<CategoryUsage[]>("get_type_breakdown");
-export const openInExplorer = (path: string) =>
-  invoke<void>("open_in_explorer", { path });
-
-export function onScanProgress(
-  cb: (p: ScanProgress) => void,
-): Promise<UnlistenFn> {
-  return listen<ScanProgress>("scan-progress", (e) => cb(e.payload));
+export interface ScanResult {
+  scanId: string;
+  startedAt: number;
+  finishedAt: number | null;
+  candidates: Candidate[];
+  skippedDirs: number;
+  cancelled: boolean;
 }
+
+export interface Settings {
+  roots: string[];
+  nameExclusions: string[];
+  pathExclusions: string[];
+  ageDays: number;
+  dryRun: boolean;
+}
+
+export type CleanOutcome =
+  | { status: "freed"; bytes: number }
+  | { status: "partial"; freed: number; reason: string }
+  | { status: "failed"; reason: string }
+  | { status: "skipped"; reason: string }
+  | { status: "dryRun"; bytes: number };
+
+export interface CleanItemResult {
+  id: string;
+  outcome: CleanOutcome;
+}
+
+export interface CandidateFound {
+  scanId: string;
+  candidate: Candidate;
+}
+export interface CandidateSized {
+  scanId: string;
+  id: string;
+  size: number;
+  note: string | null;
+}
+export interface ScanDone {
+  scanId: string;
+  skippedDirs: number;
+  cancelled: boolean;
+}
+
+export const api = {
+  scanStart: (scanId: string) => invoke<void>("scan_start", { scanId }),
+  scanCancel: () => invoke<void>("scan_cancel"),
+  getResults: () => invoke<ScanResult | null>("get_results"),
+  clean: (scanId: string, ids: string[], dryRun: boolean) =>
+    invoke<CleanItemResult[]>("clean", { scanId, ids, dryRun }),
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
+  reveal: (path: string) => invoke<void>("open_in_explorer", { path }),
+  listDrives: () => invoke<{ name: string; total: number; free: number }[]>("list_drives"),
+};
+
+const on =
+  <T,>(name: string) =>
+  (cb: (payload: T) => void): Promise<UnlistenFn> =>
+    listen<T>(name, (e) => cb(e.payload));
+
+export const events = {
+  onFound: on<CandidateFound>("candidate-found"),
+  onSized: on<CandidateSized>("candidate-sized"),
+  onDone: on<ScanDone>("scan-done"),
+  onCleanProgress: on<CleanItemResult>("clean-progress"),
+};

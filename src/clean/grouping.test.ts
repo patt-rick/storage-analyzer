@@ -1,0 +1,40 @@
+import { groupCandidates, flatten, totals } from "./grouping";
+import { cand } from "./testData";
+
+const items = [
+  cand({ id: "1", project: "C:\\a", folder: "node_modules", size: 5 }),
+  cand({ id: "2", project: "C:\\a", folder: "dist", size: 1 }),
+  cand({ id: "3", project: "C:\\b", folder: "node_modules", size: 50 }),
+  cand({ id: "4", project: "C:\\b", folder: "target", size: null }),
+  cand({ id: "5", project: "C:\\c", folder: "target", size: 7, eligible: false }),
+];
+
+test("groups by project, largest group first, items by size", () => {
+  const g = groupCandidates(items, "project");
+  expect(g.map((x) => x.key)).toEqual(["C:\\b", "C:\\c", "C:\\a"]);
+  expect(g[0].total).toBe(50);
+  expect(g[2].candidates.map((c) => c.id)).toEqual(["1", "2"]);
+});
+
+test("groups by kind case-insensitively", () => {
+  const g = groupCandidates(
+    [...items, cand({ id: "6", folder: "Node_Modules", size: 1 })],
+    "kind",
+  );
+  const nm = g.find((x) => x.key === "node_modules")!;
+  expect(nm.candidates).toHaveLength(3);
+  expect(nm.total).toBe(56);
+});
+
+test("flatten puts each group header before its items", () => {
+  const rows = flatten(groupCandidates(items, "project"));
+  expect(rows[0]).toMatchObject({ type: "group" });
+  expect(rows).toHaveLength(3 + items.length);
+});
+
+test("reclaimable counts eligible sized items only", () => {
+  const t = totals(items, new Set(["1", "5"]));
+  expect(t.reclaimable).toBe(56);
+  expect(t.selected).toBe(5);
+  expect(t.count).toBe(5);
+});
