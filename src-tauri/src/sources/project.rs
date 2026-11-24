@@ -559,7 +559,7 @@ mod tests {
             find(std::slice::from_ref(&root), &none()),
             vec![p.join("__pycache__"), q.join("__pycache__")]
         );
-        assert!(find(&[env.clone()], &none()).is_empty(), "a root that is a conda env");
+        assert!(find(std::slice::from_ref(&env), &none()).is_empty(), "a root that is a conda env");
         assert!(find(&[env.join("Lib")], &none()).is_empty(), "a root inside a conda env");
     }
 

@@ -1837,7 +1837,8 @@ mod tests {
     fn npm_safety_checks_still_cover_the_whole_cache() {
         // A link, a repository or an unreadable folder outside `_cacache`
         // still refuses the row, at scan and at clean.
-        let cases: [(&str, Box<dyn Fn(&Path) -> Option<Deny>>); 3] = [
+        type Change = Box<dyn Fn(&Path) -> Option<Deny>>;
+        let cases: [(&str, Change); 3] = [
             ("Contains a link; Sweep won't let a tool clean it", Box::new(|c: &Path| {
                 junction(&c.join("_npx").join("link"), &c.parent().unwrap().parent().unwrap().join("precious"));
                 None
