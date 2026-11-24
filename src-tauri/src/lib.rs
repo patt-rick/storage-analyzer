@@ -10,6 +10,7 @@ mod proc;
 mod testutil;
 mod queries;
 mod rules;
+mod safety;
 mod scan;
 mod sources;
 
