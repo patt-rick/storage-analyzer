@@ -195,18 +195,26 @@ mod tests {
     fn exclusion_added_mid_clean_is_honoured() {
         // "Never sweep this" during a clean: the exclusions are read again
         // for every item, not only when the clean started.
+        // Two items; the exclusion (covering both) appears after the first
+        // item read the settings. Read once at the start, both would run.
         let (_t, root) = tmp();
-        let p = project(&root);
+        for p in ["p1", "p2"] {
+            write(&root.join(p).join("package.json"), 2);
+            write(&root.join(p).join("node_modules/a.bin"), 10);
+        }
         let c = scan(&root);
+        assert_eq!(c.len(), 2);
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let now = || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(SkipSet::new(vec![p.clone()], &[], None))
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let excluded = if n == 0 { vec![] } else { vec![root.clone()] };
+            Ok(SkipSet::new(excluded, &[], None))
         };
-        let r = run_clean_live(&c, &now, false, &|_| {});
-        assert!(matches!(r[0].outcome, CleanOutcome::Skipped { .. }), "{:?}", r[0].outcome);
-        assert!(p.join("node_modules/a.bin").exists());
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let r = run_clean_live(&c, &now, true, &|_| {});
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let ran = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::DryRun { .. })).count();
+        let skipped = r.iter().filter(|x| matches!(x.outcome, CleanOutcome::Skipped { .. })).count();
+        assert_eq!((ran, skipped), (1, 1), "{r:?}");
     }
 
     #[test]
