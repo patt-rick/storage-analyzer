@@ -28,3 +28,8 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test
+      # tauri build refuses to run when the Rust crates (Cargo.lock) and the
+      # @tauri-apps npm packages drift to different minor versions; catch that
+      # here instead of in the release workflow.
+      - name: Tauri build (catches crate/npm version drift)
+        run: npx tauri build --debug --no-bundle
