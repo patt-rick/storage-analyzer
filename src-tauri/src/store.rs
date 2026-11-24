@@ -346,8 +346,7 @@ mod tests {
                 let d = dir.clone();
                 std::thread::spawn(move || {
                     let s = Store::new(d);
-                    let mut v = Settings::default();
-                    v.age_days = i;
+                    let v = Settings { age_days: i, ..Default::default() };
                     for _ in 0..20 {
                         s.save_settings(&v).unwrap();
                     }
@@ -398,7 +397,7 @@ mod tests {
             outcome: CleanOutcome::Freed { bytes: 5 },
             dry_run: false,
         };
-        s.append_history(&[e.clone()]).unwrap();
+        s.append_history(std::slice::from_ref(&e)).unwrap();
         s.append_history(&[e]).unwrap();
         let text = fs::read_to_string(t.path().join("history.jsonl")).unwrap();
         assert_eq!(text.lines().count(), 2);

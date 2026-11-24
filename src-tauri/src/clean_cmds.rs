@@ -638,10 +638,10 @@ mod tests {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
         assert!(!st.blocks_close());
-        st.claim(Busy::Scanning).unwrap();
+        drop(st.claim(Busy::Scanning).unwrap());
         assert!(!st.blocks_close(), "a scan can be interrupted");
         *st.busy.lock().unwrap() = Busy::Idle;
-        st.claim(Busy::Cleaning).unwrap();
+        drop(st.claim(Busy::Cleaning).unwrap());
         assert!(st.blocks_close());
     }
 
@@ -652,7 +652,7 @@ mod tests {
         // Idle: nothing to stop; closing can happen at once.
         assert!(!st.request_stop(false));
         assert!(!st.clean_stop.load(Ordering::SeqCst));
-        st.claim(Busy::Cleaning).unwrap();
+        drop(st.claim(Busy::Cleaning).unwrap());
         assert!(!st.request_stop(false), "mid-clean: no close now");
         assert!(st.clean_stop.load(Ordering::SeqCst));
         assert!(!st.close_after_clean(), "stop alone never closes");
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(st.status().scan_id.as_deref(), Some("abc"), "a refused scan keeps the running id");
         *st.busy.lock().unwrap() = Busy::Idle;
         assert_eq!(st.status().scan_id, None, "no scan running: no id");
-        st.claim(Busy::Cleaning).unwrap();
+        drop(st.claim(Busy::Cleaning).unwrap());
         st.clean_started(3);
         st.clean_item_done();
         let s = st.status();
@@ -691,7 +691,7 @@ mod tests {
     fn a_new_clean_starts_with_no_stop_and_no_progress() {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
-        st.claim(Busy::Cleaning).unwrap();
+        drop(st.claim(Busy::Cleaning).unwrap());
         st.clean_started(3);
         st.clean_item_done();
         st.request_stop(false);
@@ -710,7 +710,7 @@ mod tests {
     fn a_close_request_is_used_once() {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
-        st.claim(Busy::Cleaning).unwrap();
+        drop(st.claim(Busy::Cleaning).unwrap());
         assert!(!st.request_stop(true));
         *st.busy.lock().unwrap() = Busy::Idle;
         assert!(st.close_after_clean());

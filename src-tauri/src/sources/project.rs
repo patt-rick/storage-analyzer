@@ -303,7 +303,7 @@ mod tests {
         write(&p.join("package.json"), 2);
         write(&p.join("node_modules/pkg/package.json"), 2);
         write(&p.join("node_modules/pkg/node_modules/x/a.js"), 2);
-        assert_eq!(find(&[root.clone()], &none()), vec![p.join("node_modules")]);
+        assert_eq!(find(std::slice::from_ref(&root), &none()), vec![p.join("node_modules")]);
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
         let b = root.join("build");
         write(&b.join("tool/Cargo.toml"), 2);
         write(&b.join("tool/target/x.o"), 2);
-        assert_eq!(find(&[root.clone()], &none()), vec![b.join("tool").join("target")]);
+        assert_eq!(find(std::slice::from_ref(&root), &none()), vec![b.join("tool").join("target")]);
     }
 
     #[test]
@@ -321,7 +321,7 @@ mod tests {
         let nm = root.join("node_modules");
         write(&nm.join("pkg/package.json"), 2);
         write(&nm.join("pkg/dist/index.js"), 2);
-        assert!(find(&[root.clone()], &none()).is_empty());
+        assert!(find(std::slice::from_ref(&root), &none()).is_empty());
     }
 
     #[test]
@@ -335,7 +335,7 @@ mod tests {
             write(&c.join("pkg/node_modules/x/a.js"), 2);
             write(&c.join("pkg/dist/index.js"), 2);
         }
-        assert!(find(&[root.clone()], &none()).is_empty());
+        assert!(find(std::slice::from_ref(&root), &none()).is_empty());
         // A root inside one is not walked either.
         assert!(find(&[p.join("node_modules.heal-backup")], &none()).is_empty());
     }
@@ -352,7 +352,7 @@ mod tests {
         write(&root.join("alice/work/node_modules/a.js"), 2);
         let skip = SkipSet::new(Vec::<PathBuf>::new(), &[], Some(root.clone()));
         assert_eq!(
-            find(&[root.clone()], &skip),
+            find(std::slice::from_ref(&root), &skip),
             vec![root.join("alice").join("work").join("node_modules")]
         );
         // A root that is itself inside a tool area is not walked.
@@ -379,11 +379,11 @@ mod tests {
         write(&outside.join("proj/node_modules/a.js"), 2);
         let link = base.join("link");
         junction(&link, &outside);
-        assert!(find(&[link.clone()], &none()).is_empty());
+        assert!(find(std::slice::from_ref(&link), &none()).is_empty());
         assert!(find(&[link.join("proj")], &none()).is_empty());
         assert!(outside.join("proj/node_modules/a.js").is_file());
         // The real folder is still found when given directly.
-        assert_eq!(find(&[outside.clone()], &none()), vec![outside.join("proj").join("node_modules")]);
+        assert_eq!(find(std::slice::from_ref(&outside), &none()), vec![outside.join("proj").join("node_modules")]);
     }
 
     #[test]
@@ -421,9 +421,9 @@ mod tests {
             write(&root.join(p).join("target/x"), 2);
         }
         let skip = SkipSet::new(vec![root.join("a")], &[], None);
-        assert_eq!(find(&[root.clone()], &skip), vec![root.join("b").join("target")]);
+        assert_eq!(find(std::slice::from_ref(&root), &skip), vec![root.join("b").join("target")]);
         let skip = SkipSet::new(Vec::<PathBuf>::new(), &["TARGET".to_string()], None);
-        assert!(find(&[root.clone()], &skip).is_empty());
+        assert!(find(std::slice::from_ref(&root), &skip).is_empty());
     }
 
     #[test]
@@ -433,7 +433,7 @@ mod tests {
         write(&root.join("a/target/x"), 2);
         let odd = PathBuf::from(root.join("A").to_string_lossy().replace('\\', "/").to_uppercase());
         let skip = SkipSet::new(vec![odd], &[], None);
-        assert!(find(&[root.clone()], &skip).is_empty());
+        assert!(find(std::slice::from_ref(&root), &skip).is_empty());
     }
 
     #[test]
@@ -444,7 +444,7 @@ mod tests {
         write(&root.join("py/app.py"), 2);
         write(&root.join("py/__pycache__/app.pyc"), 2);
         assert_eq!(
-            find(&[root.clone()], &none()),
+            find(std::slice::from_ref(&root), &none()),
             vec![root.join("p").join("Node_Modules"), root.join("py").join("__pycache__")]
         );
     }
@@ -455,6 +455,6 @@ mod tests {
         let p = root.join("proj");
         fs::create_dir_all(p.join("package.json")).unwrap();
         write(&p.join("node_modules/a.js"), 2);
-        assert!(find(&[root.clone()], &none()).is_empty());
+        assert!(find(std::slice::from_ref(&root), &none()).is_empty());
     }
 }

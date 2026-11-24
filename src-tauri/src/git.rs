@@ -616,6 +616,7 @@ fn last_commit(top: &Path) -> Option<i64> {
 /// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
 /// A repository `preflight` refuses, or with a link among its objects, is
 /// `Unknown`, and git isn't run in it.
+#[cfg(test)]
 pub fn repo_info(top: &Path) -> RepoInfo {
     repo_info_with(top, objects_have_no_links)
 }
