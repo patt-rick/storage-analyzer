@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, events, type Candidate, type CleanItemResult, type Settings } from "../api";
 import { humanSize, timeAgo } from "../format";
 import { CandidateList } from "./CandidateList";
@@ -16,6 +16,37 @@ function freedOf(r: CleanItemResult): number {
   return 0;
 }
 
+const folders = (n: number) => `${n} ${n === 1 ? "folder" : "folders"}`;
+
+/** One line for a finished clean, in the mode the user confirmed. */
+export function cleanSummary(results: CleanItemResult[], dryRun: boolean): string {
+  const count = (...st: string[]) => results.filter((r) => st.includes(r.outcome.status)).length;
+  const bytes = humanSize(results.reduce((s, r) => s + freedOf(r), 0));
+  const done = count("freed", "dryRun");
+  const partial = count("partial");
+  const failed = count("failed");
+  const skipped = count("skipped");
+  const head = dryRun
+    ? done + partial
+      ? `Dry run: would free ${bytes} from ${folders(done + partial)}`
+      : "Dry run: nothing would be freed"
+    : done + partial
+      ? `Freed ${bytes} from ${folders(done + partial)}`
+      : "Nothing was freed";
+  const tail = [
+    partial && `${partial} partly freed`,
+    failed && `${failed} failed`,
+    skipped && `${skipped} skipped`,
+  ].filter(Boolean);
+  return tail.length ? `${head}; ${tail.join(", ")}.` : `${head}.`;
+}
+
+// Windows paths: compare case-insensitively, ignoring separators style and a trailing slash.
+const samePath = (a: string, b: string) => {
+  const norm = (p: string) => p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return norm(a) === norm(b);
+};
+
 /** What the user saw in the confirm dialog: exactly this is cleaned, in this mode. */
 interface Confirming {
   scanId: string;
@@ -29,7 +60,7 @@ export function CleanView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [cleaning, setCleaning] = useState<{ done: number; total: number } | null>(null);
-  const [summary, setSummary] = useState<CleanItemResult[] | null>(null);
+  const [summary, setSummary] = useState<{ results: CleanItemResult[]; dryRun: boolean } | null>(null);
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +79,8 @@ export function CleanView() {
     [cands, scan.selection],
   );
   const closeMenu = useCallback(() => setMenu(null), []);
+  // A second confirm while a clean runs is ignored.
+  const reclaiming = useRef(false);
 
   // Re-read settings so the dialog shows the mode that will actually run.
   async function openConfirm() {
@@ -65,6 +98,8 @@ export function CleanView() {
   }
 
   async function reclaim(c: Confirming) {
+    if (reclaiming.current) return;
+    reclaiming.current = true;
     setConfirming(null);
     setSummary(null);
     setError(null);
@@ -72,19 +107,19 @@ export function CleanView() {
     let off: (() => void) | null = null;
     try {
       off = await events.onCleanProgress(() => setCleaning((p) => p && { ...p, done: p.done + 1 }));
-      setSummary(
-        await api.clean(
-          c.scanId,
-          c.items.map((x) => x.id),
-          c.dryRun,
-        ),
+      const results = await api.clean(
+        c.scanId,
+        c.items.map((x) => x.id),
+        c.dryRun,
       );
+      setSummary({ results, dryRun: c.dryRun });
       await scan.reload();
     } catch (e) {
       setError(String(e));
     } finally {
       off?.();
       setCleaning(null);
+      reclaiming.current = false;
     }
   }
 
@@ -92,7 +127,9 @@ export function CleanView() {
     setMenu(null);
     try {
       const s = await api.getSettings();
-      await api.setSettings({ ...s, pathExclusions: [...s.pathExclusions, c.path] });
+      if (!s.pathExclusions.some((p) => samePath(p, c.path))) {
+        await api.setSettings({ ...s, pathExclusions: [...s.pathExclusions, c.path] });
+      }
     } catch (e) {
       setError(String(e));
       return;
@@ -101,9 +138,8 @@ export function CleanView() {
   }
 
   const busy = scan.scanning || cleaning !== null;
-  const freed = summary?.reduce((s, r) => s + freedOf(r), 0) ?? 0;
-  const problems = summary?.filter((r) => r.outcome.status !== "freed" && r.outcome.status !== "dryRun") ?? [];
-  const wasDryRun = !!summary?.some((r) => r.outcome.status === "dryRun");
+  const problems =
+    summary?.results.filter((r) => r.outcome.status !== "freed" && r.outcome.status !== "dryRun") ?? [];
   const shownError = error ?? scan.error;
 
   return (
@@ -147,9 +183,8 @@ export function CleanView() {
         </div>
       )}
       {summary && (
-        <div className="toolbar">
-          {wasDryRun ? "Dry run: would free" : "Freed"} {humanSize(freed)} from {summary.length - problems.length}{" "}
-          folders.
+        <div className="toolbar" role="status">
+          {cleanSummary(summary.results, summary.dryRun)}
           {problems.map((r) => (
             <span key={r.id} title={r.id}>
               {r.outcome.status}: {"reason" in r.outcome ? r.outcome.reason : ""}

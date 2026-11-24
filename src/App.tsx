@@ -6,7 +6,7 @@ export function App() {
   return (
     <div className="app">
       <Titlebar />
-      <main className="main">
+      <main className="main" tabIndex={-1}>
         <CleanView />
       </main>
     </div>

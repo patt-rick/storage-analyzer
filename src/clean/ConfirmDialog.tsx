@@ -1,7 +1,9 @@
-import { useEffect, useId } from "react";
+import { useId } from "react";
+import { createPortal } from "react-dom";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
 import { groupCandidates } from "./grouping";
+import { useModal } from "./useModal";
 
 interface Props {
   items: Candidate[];
@@ -17,17 +19,11 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const kinds = groupCandidates(items, "kind");
   const n = items.length;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  const modalRef = useModal(onCancel);
 
-  return (
-    <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={headingId}>
+  return createPortal(
+    <div className="modal-backdrop" ref={modalRef}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
         <h2 id={headingId}>
           {dryRun ? "Dry run" : "Reclaim"} {humanSize(total)}
           {unmeasured > 0 && ` (${unmeasured} not yet measured)`}
@@ -53,6 +49,7 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

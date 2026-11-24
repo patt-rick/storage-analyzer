@@ -50,3 +50,73 @@ test("unmeasured items are called out in the heading", () => {
   );
   expect(screen.getByRole("heading").textContent).toContain("(1 not yet measured)");
 });
+
+test("focus is trapped in the dialog and the page behind is inert", () => {
+  render(
+    <>
+      <button>Rescan</button>
+      <ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />
+    </>,
+  );
+  const outside = screen.getByRole("button", { name: "Rescan" });
+  expect(outside.closest("[inert]")).not.toBeNull();
+  expect(screen.getByRole("dialog").closest("[inert]")).toBeNull();
+
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  const del = screen.getByRole("button", { name: "Delete permanently" });
+  del.focus();
+  fireEvent.keyDown(del, { key: "Tab" });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(del);
+  outside.focus();
+  fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+  expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+});
+
+test("closing the dialog makes the page usable again", () => {
+  const { rerender } = render(
+    <>
+      <button>Rescan</button>
+      <ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />
+    </>,
+  );
+  rerender(<button>Rescan</button>);
+  expect(screen.getByRole("button", { name: "Rescan" }).closest("[inert]")).toBeNull();
+});
+
+test("the window titlebar stays usable while the dialog is open", () => {
+  render(
+    <div>
+      <div data-modal-exempt>
+        <button>Minimize</button>
+      </div>
+      <main>
+        <button>Rescan</button>
+      </main>
+      <ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />
+    </div>,
+  );
+  expect(screen.getByRole("button", { name: "Minimize" }).closest("[inert]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Rescan" }).closest("[inert]")).not.toBeNull();
+});
+
+test("closing returns focus to the opener, or to the page if the opener is disabled", () => {
+  const Page = ({ open, disabled }: { open: boolean; disabled: boolean }) => (
+    <main tabIndex={-1}>
+      <button disabled={disabled}>Reclaim</button>
+      {open && <ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />}
+    </main>
+  );
+  const { rerender } = render(<Page open={false} disabled={false} />);
+  const opener = screen.getByRole("button", { name: "Reclaim" });
+  opener.focus();
+  rerender(<Page open disabled={false} />);
+  rerender(<Page open={false} disabled={false} />);
+  expect(document.activeElement).toBe(opener);
+
+  opener.focus();
+  rerender(<Page open disabled={false} />);
+  rerender(<Page open={false} disabled />);
+  expect(document.activeElement).toBe(document.querySelector("main"));
+});

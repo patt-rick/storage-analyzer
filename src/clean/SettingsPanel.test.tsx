@@ -35,3 +35,28 @@ test("unreadable settings: no editable defaults, no Save, until a retry loads th
     expect.objectContaining({ nameExclusions: ["keep_me"], pathExclusions: ["D:\\code\\precious"] }),
   );
 });
+
+test("focus is trapped in the settings panel and the page behind is inert", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+  });
+  render(
+    <>
+      <button>Rescan</button>
+      <SettingsPanel onClose={() => {}} />
+    </>,
+  );
+  const save = await screen.findByRole("button", { name: "Save" });
+  expect(screen.getByRole("button", { name: "Rescan" }).closest("[inert]")).not.toBeNull();
+  const dialog = screen.getByRole("dialog", { name: "Settings" });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  save.focus();
+  fireEvent.keyDown(save, { key: "Tab" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add folder…" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(save);
+});

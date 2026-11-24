@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { Candidate, Settings } from "../api";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { Candidate, CleanItemResult, Settings } from "../api";
+import { humanSize } from "../format";
 import { CleanView } from "./CleanView";
 import { cand } from "./testData";
 
@@ -52,6 +53,16 @@ function fakeScan(candidates: Candidate[], selection: string[]) {
     markExcluded: vi.fn(),
   };
 }
+
+beforeAll(() => {
+  // Give the virtualized list a size so its rows render.
+  for (const k of ["offsetHeight", "clientHeight"]) {
+    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get: () => 600 });
+  }
+  for (const k of ["offsetWidth", "clientWidth"]) {
+    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, get: () => 800 });
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -121,4 +132,75 @@ test("settings panel shows a read error instead of a blank screen", async () => 
   await waitFor(() => expect(dialog.textContent).toContain("Couldn't read settings, try again"));
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+async function neverSweepVia(path: string) {
+  fakeScan([cand({ id: "a", path, size: 1000 })], ["a"]);
+  render(<CleanView />);
+  const box = await screen.findByRole("checkbox", { name: "node_modules" });
+  fireEvent.contextMenu(box.parentElement!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Never sweep this" }));
+  await waitFor(() => expect(h.scan!.markExcluded).toHaveBeenCalledWith("a"));
+}
+
+test("Never sweep this adds the path once", async () => {
+  h.api.getSettings.mockResolvedValue(settings({ pathExclusions: ["D:\\keep"] }));
+  await neverSweepVia("C:\\p\\node_modules");
+  expect(h.api.setSettings).toHaveBeenCalledWith(
+    expect.objectContaining({ pathExclusions: ["D:\\keep", "C:\\p\\node_modules"] }),
+  );
+});
+
+test("Never sweep this does not duplicate an exclusion that differs only in case", async () => {
+  h.api.getSettings.mockResolvedValue(settings({ pathExclusions: ["c:\\P\\Node_Modules\\"] }));
+  await neverSweepVia("C:\\p\\node_modules");
+  expect(h.api.setSettings).not.toHaveBeenCalled();
+});
+
+async function runClean(dryRun: boolean, results: CleanItemResult[]) {
+  h.api.getSettings.mockResolvedValue(settings({ dryRun }));
+  h.api.clean.mockResolvedValue(results);
+  render(<CleanView />);
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: dryRun ? "Run dry run" : "Delete permanently" }));
+  return screen.findByRole("status");
+}
+
+test("a dry run where everything was skipped says nothing would be freed", async () => {
+  const s = await runClean(true, [
+    { id: "a", outcome: { status: "skipped", reason: "In use" } },
+    { id: "b", outcome: { status: "skipped", reason: "Gone" } },
+  ]);
+  expect(s.textContent).toContain("Dry run: nothing would be freed; 2 skipped.");
+});
+
+test("a real clean counts partly freed folders among the freed ones", async () => {
+  const s = await runClean(false, [
+    { id: "a", outcome: { status: "freed", bytes: 1000 } },
+    { id: "b", outcome: { status: "partial", freed: 500, reason: "A file was locked" } },
+    { id: "c", outcome: { status: "failed", reason: "Access denied" } },
+  ]);
+  expect(s.textContent).toContain(`Freed ${humanSize(1500)} from 2 folders; 1 partly freed, 1 failed.`);
+  expect(s.textContent).toContain("A file was locked");
+  expect(s.textContent).toContain("Access denied");
+});
+
+test("a real clean that freed nothing does not claim to be a dry run or a success", async () => {
+  const s = await runClean(false, [{ id: "a", outcome: { status: "skipped", reason: "In use" } }]);
+  expect(s.textContent).toContain("Nothing was freed; 1 skipped.");
+});
+
+test("confirming twice cleans once", async () => {
+  let finish!: (r: CleanItemResult[]) => void;
+  h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
+  render(<CleanView />);
+  await confirm();
+  const del = screen.getByRole("button", { name: "Delete permanently" });
+  act(() => {
+    del.click();
+    del.click();
+  });
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
+  await act(async () => finish([]));
+  expect(h.api.clean).toHaveBeenCalledTimes(1);
 });

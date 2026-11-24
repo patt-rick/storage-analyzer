@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Settings } from "../api";
+import { useModal } from "./useModal";
 
 const lines = (t: string) =>
   t
@@ -13,6 +15,7 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
   const [names, setNames] = useState("");
   const [paths, setPaths] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const modalRef = useModal();
 
   // The form only appears once the real settings loaded: editing defaults
   // instead could overwrite the user's exclusions on Save.
@@ -31,9 +34,9 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
 
   if (!s) {
     if (!error) return null;
-    return (
-      <div className="modal-backdrop">
-        <div className="modal" role="dialog" aria-label="Settings">
+    return createPortal(
+      <div className="modal-backdrop" ref={modalRef}>
+        <div className="modal" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1}>
           <h2>Settings</h2>
           <div className="error">{error}</div>
           <div className="modal-actions">
@@ -43,7 +46,8 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
             </button>
           </div>
         </div>
-      </div>
+      </div>,
+      document.body,
     );
   }
 
@@ -64,9 +68,9 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
     onClose(next);
   }
 
-  return (
-    <div className="modal-backdrop">
-      <div className="modal" role="dialog" aria-label="Settings">
+  return createPortal(
+    <div className="modal-backdrop" ref={modalRef}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Settings" tabIndex={-1}>
         <h2>Settings</h2>
         {error && <div className="error">{error}</div>}
         <label>Folders to scan</label>
@@ -112,6 +116,7 @@ export function SettingsPanel({ onClose }: { onClose: (saved: Settings | null) =
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
