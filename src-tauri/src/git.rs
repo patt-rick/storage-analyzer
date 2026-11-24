@@ -19,6 +19,8 @@ pub enum GitBadge {
     Dirty,
     NoGit,
     Unknown,
+    /// Not a project item (caches): git doesn't apply.
+    NotApplicable,
 }
 
 #[derive(Clone, Debug)]
