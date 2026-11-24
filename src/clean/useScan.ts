@@ -14,6 +14,9 @@ export function useScan() {
   const scanId = useRef<string | null>(null);
   // Ids already shown for the current scan: a repeated `candidate-found` is dropped.
   const seen = useRef<Set<string>>(new Set());
+  // Ticks the user changed during the current scan (id -> ticked): scan-done
+  // keeps them instead of re-applying the pre-ticks.
+  const touched = useRef<Map<string, boolean>>(new Map());
 
   const show = useCallback((r: ScanResult | null) => {
     seen.current = new Set(r?.candidates.map((c) => c.id));
@@ -35,6 +38,7 @@ export function useScan() {
   const start = useCallback(async () => {
     const id = crypto.randomUUID();
     scanId.current = id;
+    touched.current = new Map();
     setScanning(true);
     setError(null);
     setSelection(new Set());
@@ -93,7 +97,14 @@ export function useScan() {
             if (disposed || scanId.current !== e.scanId) return; // a newer scan started
             scanId.current = r?.scanId ?? null;
             show(r);
-            setSelection(r ? initialSelection(r.candidates) : new Set());
+            const choice = touched.current;
+            setSelection(
+              new Set(
+                (r?.candidates ?? [])
+                  .filter((c) => c.eligible && (choice.get(c.id) ?? c.preTicked))
+                  .map((c) => c.id),
+              ),
+            );
           },
           (err) => {
             if (!disposed) setError(String(err));
@@ -109,7 +120,8 @@ export function useScan() {
         if (!disposed) setError(String(err));
         return;
       }
-      if (disposed) return;
+      // A scan started meanwhile (Rescan clicked): this load is stale.
+      if (disposed || scanId.current !== null) return;
       if (r) {
         scanId.current = r.scanId;
         show(r);
@@ -134,8 +146,17 @@ export function useScan() {
     start,
     reload,
     cancel: () => api.scanCancel(),
-    toggle: (c: Candidate) => setSelection((s) => toggle(s, c)),
-    setGroup: (cands: Candidate[], on: boolean) => setSelection((s) => setMany(s, cands, on)),
+    toggle: (c: Candidate) =>
+      setSelection((s) => {
+        const next = toggle(s, c);
+        if (c.eligible) touched.current.set(c.id, next.has(c.id));
+        return next;
+      }),
+    setGroup: (cands: Candidate[], on: boolean) =>
+      setSelection((s) => {
+        for (const c of cands) if (c.eligible) touched.current.set(c.id, on);
+        return setMany(s, cands, on);
+      }),
     markExcluded: (id: string) => {
       setResult(
         (r) =>
@@ -146,6 +167,7 @@ export function useScan() {
             ),
           },
       );
+      touched.current.set(id, false);
       setSelection((s) => {
         const next = new Set(s);
         next.delete(id);

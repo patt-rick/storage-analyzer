@@ -114,3 +114,70 @@ test("a refused auto-scan is reported", async () => {
   await waitFor(() => expect(result.current.error).toBe("Couldn't read settings, try again"));
   expect(result.current.scanning).toBe(false);
 });
+
+test("scan-done keeps the user's mid-scan tick choices for rows still eligible", async () => {
+  const { hook, id } = await startScan();
+  const a = cand({ id: "a", preTicked: true });
+  const b = cand({ id: "b", preTicked: false });
+  const c = cand({ id: "c", preTicked: false });
+  const d = cand({ id: "d", preTicked: true });
+  act(() => {
+    for (const x of [a, b, c, d]) h.found!({ scanId: id, candidate: x });
+  });
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(4));
+  act(() => hook.result.current.toggle(a)); // untick a pre-ticked row
+  act(() => hook.result.current.toggle(b)); // tick a row that was not pre-ticked
+  act(() => hook.result.current.setGroup([c], true)); // tick via a group
+  expect([...hook.result.current.selection].sort()).toEqual(["b", "c", "d"]);
+
+  h.api.getResults.mockResolvedValue(
+    fresh({
+      scanId: id,
+      candidates: [
+        a,
+        b,
+        // Ticked by the user, then refused while sizing.
+        cand({ id: "c", eligible: false, preTicked: false, reason: "Contains a git repository" }),
+        d,
+        cand({ id: "e", preTicked: true }),
+      ],
+    }),
+  );
+  act(() => h.done!({ scanId: id, skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.result!.candidates).toHaveLength(5));
+  expect([...hook.result.current.selection].sort()).toEqual(["b", "d", "e"]);
+});
+
+test("a new scan forgets the previous scan's tick choices", async () => {
+  const { hook, id } = await startScan();
+  const a = cand({ id: "a", preTicked: true });
+  act(() => h.found!({ scanId: id, candidate: a }));
+  await waitFor(() => expect(hook.result.current.selection.has("a")).toBe(true));
+  act(() => hook.result.current.toggle(a));
+
+  await act(() => hook.result.current.start());
+  const id2 = hook.result.current.result!.scanId;
+  h.api.getResults.mockResolvedValue(fresh({ scanId: id2, candidates: [a] }));
+  act(() => h.done!({ scanId: id2, skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.result!.scanId).toBe(id2));
+  await waitFor(() => expect(hook.result.current.selection.has("a")).toBe(true));
+});
+
+test("Rescan before the first results load is not undone by that load", async () => {
+  let resolveInitial!: (r: ScanResult) => void;
+  h.api.getResults.mockReturnValueOnce(new Promise<ScanResult>((r) => (resolveInitial = r)));
+  const hook = renderHook(() => useScan());
+  await act(() => hook.result.current.start());
+  const id = hook.result.current.result!.scanId;
+  expect(id).not.toBe("old");
+
+  await act(async () => resolveInitial(fresh({ candidates: [cand({ id: "stale", preTicked: true })] })));
+  expect(hook.result.current.result!.scanId).toBe(id);
+  expect(hook.result.current.selection.size).toBe(0);
+  expect(h.api.scanStart).toHaveBeenCalledTimes(1);
+
+  h.api.getResults.mockResolvedValue(fresh({ scanId: id, candidates: [cand({ id: "a", preTicked: true })] }));
+  act(() => h.done!({ scanId: id, skippedDirs: 0, cancelled: false }));
+  await waitFor(() => expect(hook.result.current.scanning).toBe(false));
+  await waitFor(() => expect(hook.result.current.selection.has("a")).toBe(true));
+});
