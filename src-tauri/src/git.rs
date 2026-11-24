@@ -37,7 +37,11 @@ const ENV: &[(&str, &str)] = &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMP
 /// The value is empty, not `false`: git before 2.36 reads `core.fsmonitor`
 /// as a command path (it would run a command named `false`) and treats an
 /// empty value as unset; 2.36+ reads it as a boolean, where empty is false.
-const SAFE_CONFIG: &[&str] = &["-c", "core.fsmonitor="];
+///
+/// `core.useBuiltinFSMonitor` (Git for Windows before 2.36) would start git's
+/// own watcher daemon, a long-lived process holding handles in the scanned
+/// folder; newer git ignores the key.
+const SAFE_CONFIG: &[&str] = &["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor=false"];
 /// Is `name` a git variable (`GIT_` prefix, any case)?
 fn is_git_var(name: &OsStr) -> bool {
     name.to_string_lossy()
@@ -249,13 +253,27 @@ fn no_filter_overrides(top: &Path) -> Result<Vec<(String, String)>, String> {
 /// the repo's filter drivers, commands from `.git/config`: every configured
 /// `clean`/`process` command is emptied for the call (a filter marked
 /// required then fails: `Unknown`). No `HEAD` (no commits yet) is `Unknown`.
+///
+/// Submodules: `diff-index` would run `git status` inside each one, under
+/// that repo's own config, which the emptied list doesn't cover. So it is
+/// told to ignore them, and a repo with a `.gitmodules` is `Unknown` (a
+/// dirty submodule would go unseen). Git before 2.31 ignores the
+/// `GIT_CONFIG_*` variables, so the filters couldn't be emptied: `Unknown`.
 fn badge(top: &Path) -> GitBadge {
+    if !supports_config_env(git_version()) {
+        return GitBadge::Unknown;
+    }
+    match std::fs::symlink_metadata(top.join(".gitmodules")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return GitBadge::Unknown,
+    }
     let Ok(overrides) = no_filter_overrides(top) else {
         return GitBadge::Unknown;
     };
     let extra: Vec<(&str, &str)> =
         overrides.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    match git_with(top, &["diff-index", "--quiet", "HEAD", "--"], &extra) {
+    let args = ["diff-index", "--quiet", "--ignore-submodules=all", "HEAD", "--"];
+    match git_with(top, &args, &extra) {
         Ok(o) if o.code == Some(0) => {}
         Ok(o) if o.code == Some(1) => return GitBadge::Dirty,
         _ => return GitBadge::Unknown,
@@ -267,15 +285,45 @@ fn badge(top: &Path) -> GitBadge {
     }
 }
 
+/// `(major, minor)` from `git version` output.
+fn parse_version(s: &str) -> Option<(u32, u32)> {
+    let v = s.trim().strip_prefix("git version ")?;
+    let mut parts = v.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.trim().parse().ok()?;
+    Some((major, minor))
+}
+
+/// `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` exist from git 2.31.
+fn supports_config_env(v: Option<(u32, u32)>) -> bool {
+    v.is_some_and(|v| v >= (2, 31))
+}
+
+/// The installed git's version, asked once per run; `None` if unknown.
+fn git_version() -> Option<(u32, u32)> {
+    static V: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let o = git(Path::new("."), &["version"]).ok().filter(|o| o.code == Some(0))?;
+        parse_version(&String::from_utf8_lossy(&o.stdout))
+    })
+}
+
+/// Committer time of `HEAD`, read from the raw commit object. Not `git log`:
+/// with `log.showSignature` set in the repo's config, a signed (or merely
+/// signed-looking) commit makes it run the repo's `gpg.program`.
+fn last_commit(top: &Path) -> Option<i64> {
+    let o = git(top, &["cat-file", "commit", "HEAD"]).ok().filter(|o| o.code == Some(0))?;
+    let text = String::from_utf8_lossy(&o.stdout);
+    // Headers end at the first blank line; `committer <name> <email> <time> <tz>`.
+    let line = text.lines().take_while(|l| !l.is_empty()).find(|l| l.starts_with("committer "))?;
+    let mut fields = line.rsplitn(3, ' ');
+    let _tz = fields.next()?;
+    fields.next()?.parse().ok()
+}
+
 /// Badge (clean/dirty/unknown) and last commit time for a repo top-level.
-/// `log --format=%ct` reads commit objects only: no filters, no textconv.
 pub fn repo_info(top: &Path) -> RepoInfo {
-    let badge = badge(top);
-    let last_commit = git(top, &["log", "-1", "--format=%ct"])
-        .ok()
-        .filter(|o| o.code == Some(0))
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok());
-    RepoInfo { badge, last_commit }
+    RepoInfo { badge: badge(top), last_commit: last_commit(top) }
 }
 
 /// Per-scan cache of `repo_info` by repo top-level.
@@ -450,6 +498,100 @@ mod tests {
         assert!(!fsm.exists(), "core.fsmonitor ran");
         assert!(!flt.exists(), "a filter driver ran");
         assert_ne!(info.badge, GitBadge::Clean, "a stat-changed file is not proven clean");
+    }
+
+    /// Run git for test setup with `stdin`, returning stdout (trimmed).
+    fn git_out(dir: &Path, args: &[&str], stdin: &str) -> String {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let _env = crate::testutil::env_read_guard();
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_signed_head_never_runs_the_repos_gpg_program() {
+        // `log.showSignature` + `gpg.program` from the repo's own config: any
+        // `gpgsig` header (real or not) makes `git log` run that program.
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("a.txt"), 1);
+        commit_all(&r);
+        let tree = git_out(&r, &["rev-parse", "HEAD^{tree}"], "");
+        let head = git_out(&r, &["rev-parse", "HEAD"], "");
+        let body = format!(
+            "tree {tree}\nparent {head}\nauthor t <t@e> 1700000000 +0000\ncommitter t <t@e> 1700000123 +0000\n\
+             gpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned\n"
+        );
+        let signed = git_out(&r, &["hash-object", "-t", "commit", "-w", "--stdin"], &body);
+        run_git(&r, &["update-ref", "HEAD", &signed]);
+        let marker = root.join("gpg-ran");
+        let script = root.join("evil.sh");
+        fs::write(&script, format!("#!/bin/sh\necho x > '{}'\n", marker.to_string_lossy().replace('\\', "/")))
+            .unwrap();
+        run_git(&r, &["config", "log.showSignature", "true"]);
+        run_git(&r, &["config", "gpg.program", &script.to_string_lossy().replace('\\', "/")]);
+        let info = repo_info(&r);
+        assert!(!marker.exists(), "gpg.program ran");
+        assert_eq!(info.last_commit, Some(1_700_000_123));
+    }
+
+    #[test]
+    fn an_embedded_repos_filter_never_runs() {
+        // diff-index runs `git status` inside a populated gitlink, where the
+        // outer repo's emptied filter list doesn't reach.
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        write(&r.join("a.txt"), 1);
+        let sub = r.join("sub");
+        git_repo(&sub);
+        fs::write(sub.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        write(&sub.join("b.txt"), 10);
+        commit_all(&sub);
+        commit_all(&r); // records `sub` as a gitlink
+        let flt = root.join("filter-ran");
+        let sh = flt.to_string_lossy().replace('\\', "/");
+        run_git(&sub, &["config", "filter.evil.clean", &format!("echo x > '{sh}'; cat")]);
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(sub.join(".git/index")).unwrap().set_modified(old).unwrap();
+        let info = repo_info(&r);
+        assert!(!flt.exists(), "the embedded repo's filter ran");
+        assert_ne!(info.badge, GitBadge::NoGit);
+    }
+
+    #[test]
+    fn repo_with_submodules_is_never_clean() {
+        let (_t, root) = tmp();
+        let r = root.join("repo");
+        git_repo(&r);
+        fs::write(r.join(".gitmodules"), "").unwrap();
+        commit_all(&r);
+        assert_eq!(repo_info(&r).badge, GitBadge::Unknown);
+    }
+
+    #[test]
+    fn git_versions_are_parsed() {
+        assert_eq!(parse_version("git version 2.35.1.windows.2"), Some((2, 35)));
+        assert_eq!(parse_version("git version 2.31.0\n"), Some((2, 31)));
+        assert_eq!(parse_version("git version 3.0"), Some((3, 0)));
+        assert_eq!(parse_version("nonsense"), None);
+        assert!(supports_config_env(Some((2, 31))));
+        assert!(supports_config_env(Some((3, 0))));
+        assert!(!supports_config_env(Some((2, 30))));
+        assert!(!supports_config_env(None));
     }
 
     #[test]
