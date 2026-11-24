@@ -7,6 +7,7 @@ mod platform;
 #[cfg(test)]
 mod testutil;
 mod queries;
+mod rules;
 mod scan;
 
 use commands::SharedScan;
