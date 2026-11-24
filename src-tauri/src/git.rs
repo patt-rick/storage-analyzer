@@ -27,7 +27,20 @@ pub struct RepoInfo {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(60);
-const ENV: &[(&str, &str)] = &[("GIT_OPTIONAL_LOCKS", "0"), ("GIT_TERMINAL_PROMPT", "0")];
+/// `GIT_ALLOW_PROTOCOL=none` and `GIT_NO_LAZY_FETCH=1`: a repo naming a
+/// promisor remote makes git fetch a missing object on demand (`cat-file`,
+/// `diff-index`), and that fetch runs commands from the repo's config
+/// (`core.sshCommand`, `remote.*.uploadpack`, `credential.helper`,
+/// `core.gitProxy`, `ext::` URLs). `GIT_ALLOW_PROTOCOL` overrides every
+/// `protocol.*.allow` (a repo's `protocol.ssh.allow=always` beats `-c`), and
+/// an empty-of-matches list allows no transport at all; `GIT_NO_LAZY_FETCH`
+/// (git 2.44+, ignored before) stops the fetch before it starts.
+const ENV: &[(&str, &str)] = &[
+    ("GIT_OPTIONAL_LOCKS", "0"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_ALLOW_PROTOCOL", "none"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+];
 /// Put before every subcommand. A repository's own `.git/config` can name a
 /// command for `core.fsmonitor`, which read-only commands (`ls-files`,
 /// `diff-index`...) would run; scanned folders include downloads, so no
@@ -498,6 +511,44 @@ mod tests {
         assert!(!fsm.exists(), "core.fsmonitor ran");
         assert!(!flt.exists(), "a filter driver ran");
         assert_ne!(info.badge, GitBadge::Clean, "a stat-changed file is not proven clean");
+    }
+
+    #[test]
+    fn a_missing_object_never_fetches_through_repo_configured_commands() {
+        // A promisor remote makes git fetch a missing object on demand. The
+        // fetch would run the repo's `core.sshCommand` (ssh:// URL) or
+        // `remote.origin.uploadpack` (file:// URL), and a repo-level
+        // `protocol.*.allow=always` overrides any `-c protocol.allow=never`.
+        for scheme in ["ssh", "file"] {
+            let (_t, root) = tmp();
+            let r = root.join("repo");
+            git_repo(&r);
+            fs::write(r.join(".gitignore"), "dist/\n").unwrap();
+            write(&r.join("a.txt"), 1);
+            commit_all(&r);
+            write(&r.join("dist/x"), 1);
+            let marker = root.join("fetch-ran");
+            let cmd = format!("echo x > '{}'; false", marker.to_string_lossy().replace('\\', "/"));
+            let url = match scheme {
+                "ssh" => "ssh://example.invalid/x".to_string(),
+                _ => format!("file:///{}", root.join("nowhere").to_string_lossy().replace('\\', "/")),
+            };
+            run_git(&r, &["config", "remote.origin.url", &url]);
+            run_git(&r, &["config", "remote.origin.promisor", "true"]);
+            run_git(&r, &["config", "protocol.ssh.allow", "always"]);
+            run_git(&r, &["config", "protocol.file.allow", "always"]);
+            run_git(&r, &["config", "core.sshCommand", &cmd]);
+            run_git(&r, &["config", "remote.origin.uploadpack", &cmd]);
+            let head = git_out(&r, &["rev-parse", "HEAD"], "");
+            fs::remove_file(r.join(".git/objects").join(&head[..2]).join(&head[2..])).unwrap();
+            let top = toplevel(&r.join("dist"));
+            let _ = tracks_anything(&r, &r.join("dist"));
+            let info = repo_info(&r);
+            assert!(!marker.exists(), "{scheme}: a lazy fetch ran a repo-configured command");
+            assert_ne!(info.badge, GitBadge::Clean, "{scheme}: HEAD can't be read: not proven clean");
+            assert_eq!(info.last_commit, None, "{scheme}");
+            assert!(!matches!(top, Ok(None)), "{scheme}: a repo is never 'no repo'");
+        }
     }
 
     /// Run git for test setup with `stdin`, returning stdout (trimmed).
