@@ -13,18 +13,24 @@ use crate::platform::{self, ATTR_DIRECTORY, ATTR_REPARSE_POINT};
 use crate::rules::{self, Rule};
 
 /// Canonical long-name form without the `\\?\` prefix: resolves 8.3 short
-/// names, `subst`/mapped drives, case and `/`. A path that can't be resolved
-/// (e.g. doesn't exist) is returned unchanged.
-pub fn norm(p: &Path) -> PathBuf {
-    let Ok(c) = fs::canonicalize(p) else { return p.to_path_buf() };
+/// names, `subst`/mapped drives, case and `/`. Fails if the path can't be
+/// resolved (e.g. doesn't exist or can't be opened).
+pub fn try_norm(p: &Path) -> std::io::Result<PathBuf> {
+    let c = fs::canonicalize(p)?;
     let s = c.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    Ok(if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
     } else if let Some(rest) = s.strip_prefix(r"\\?\") {
         PathBuf::from(rest)
     } else {
         c
-    }
+    })
+}
+
+/// `try_norm`, or the path unchanged if it can't be resolved. Safety checks
+/// that must not judge an un-normalized path use `try_norm` instead.
+pub fn norm(p: &Path) -> PathBuf {
+    try_norm(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// Lowercased, backslash-separated, trailing-backslash key for prefix tests.

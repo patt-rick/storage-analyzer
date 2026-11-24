@@ -2,12 +2,12 @@
 //! again immediately before deleting.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::git::{self, GitBadge, GitCache};
 use crate::platform;
 use crate::rules;
-use crate::sources::project::{norm, SkipSet};
+use crate::sources::project::{try_norm, SkipSet};
 
 pub struct Assessment {
     /// `Err(reason)` when the candidate must not be deleted.
@@ -22,18 +22,28 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
         badge,
         last_commit: None,
     };
+    // Absolute and plain: `.`/`..` would let the textual checks below judge
+    // a different folder than the one deleted.
+    let plain = path
+        .components()
+        .all(|c| !matches!(c, Component::CurDir | Component::ParentDir));
+    if !path.is_absolute() || !plain {
+        return no("Not a project folder", GitBadge::Unknown);
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return no("Not a project folder", GitBadge::Unknown);
     };
     let name = name.to_string_lossy();
 
-    // 1. Rule + marker beside it.
+    // 1. Rule + marker beside it. Files only, like the walker: a folder named
+    //    `package.json` is no marker (`DirEntry::file_type` doesn't follow links).
     let Some(rule) = rules::rule_for(&name) else {
         return no("No longer matches a rule", GitBadge::Unknown);
     };
     let siblings: Vec<String> = match fs::read_dir(parent) {
         Ok(rd) => rd
             .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect(),
         Err(_) => return no("Project folder can't be read", GitBadge::Unknown),
@@ -55,22 +65,34 @@ pub fn assess(path: &Path, skip: &SkipSet, git_cache: &GitCache) -> Assessment {
     }
 
     // 3. Exclusions, protected and tool areas (judged on the normalized path),
-    //    and never inside a folder the walker would not enter.
-    if skip.skips_path(&norm(path)) || skip.skips_name(&name) {
+    //    and never inside a folder the walker would not enter. A path that
+    //    can't be normalized is refused, never judged in its raw form.
+    let Ok(normalized) = try_norm(path) else {
+        return no("Path can't be read", GitBadge::Unknown);
+    };
+    if skip.skips_path(&normalized) || skip.skips_name(&name) {
         return no("Excluded or protected location", GitBadge::Unknown);
     }
-    let inside_never_descend = parent
-        .components()
-        .any(|c| rules::never_descend(&c.as_os_str().to_string_lossy()));
+    let mut inside_never_descend = false;
+    for c in parent.components() {
+        let c = c.as_os_str().to_string_lossy();
+        // A name exclusion added after the scan still covers everything below it.
+        if skip.skips_name(&c) {
+            return no("Excluded or protected location", GitBadge::Unknown);
+        }
+        inside_never_descend |= rules::never_descend(&c);
+    }
     if inside_never_descend {
         return no("Inside a dependency or tool folder", GitBadge::Unknown);
     }
 
     // 4a. A repository inside the candidate (worktree, nested clone) holds
     //     work git can't see from the parent: never eligible. `size.rs` also
-    //     looks for `.git` at every depth.
-    if fs::symlink_metadata(path.join(".git")).is_ok() {
-        return no("Contains a git repository", GitBadge::Unknown);
+    //     looks for `.git` at every depth. Only "not found" counts as absent.
+    match fs::symlink_metadata(path.join(".git")) {
+        Ok(_) => return no("Contains a git repository", GitBadge::Unknown),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return no("Path can't be read", GitBadge::Unknown),
     }
 
     // 4b. Git: nothing tracked inside, judged by the innermost repo.
@@ -223,5 +245,91 @@ mod tests {
         commit_all(&inner);
         let a = assess(&inner.join("dist"), &none(), &GitCache::default());
         assert!(a.eligible.unwrap_err().contains("tracks"));
+    }
+
+    /// Adds a deny ACE for Everyone on `path`; removed again on drop (even on
+    /// panic) so the temp folder can be cleaned up.
+    struct Deny(PathBuf);
+    impl Deny {
+        fn new(path: &Path, rights: &str) -> Self {
+            let ok = std::process::Command::new("icacls")
+                .arg(path)
+                .arg("/deny")
+                .arg(format!("*S-1-1-0:({rights})"))
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "icacls /deny failed");
+            Deny(path.to_path_buf())
+        }
+    }
+    impl Drop for Deny {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("icacls")
+                .arg(&self.0)
+                .arg("/remove:d")
+                .arg("*S-1-1-0")
+                .output();
+        }
+    }
+
+    #[test]
+    fn unreadable_git_marker_is_not_eligible() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        let c = root.join("p/node_modules");
+        fs::create_dir_all(c.join(".git")).unwrap();
+        // Order matters for cleanup: the inner deny is dropped first.
+        let _list = Deny::new(&c, "RD");
+        let _attrs = Deny::new(&c.join(".git"), "RA");
+        let e = fs::symlink_metadata(c.join(".git")).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "setup: .git must be unreadable");
+        let a = assess(&c, &none(), &GitCache::default());
+        assert!(a.eligible.is_err(), "an unreadable .git must not count as absent");
+    }
+
+    #[test]
+    fn name_exclusion_on_a_parent_folder_is_not_eligible() {
+        let (_t, root) = tmp();
+        write(&root.join("keep/p/package.json"), 2);
+        write(&root.join("keep/p/node_modules/a.js"), 2);
+        let skip = SkipSet::new(Vec::<PathBuf>::new(), &["KEEP".to_string()], None);
+        let a = assess(&root.join("keep/p/node_modules"), &skip, &GitCache::default());
+        assert!(a.eligible.is_err());
+    }
+
+    #[test]
+    fn marker_that_is_a_folder_does_not_count() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("p/package.json")).unwrap();
+        write(&root.join("p/node_modules/a.js"), 2);
+        let a = assess(&root.join("p/node_modules"), &none(), &GitCache::default());
+        assert!(a.eligible.unwrap_err().contains("marker"));
+    }
+
+    #[test]
+    fn path_with_parent_components_is_not_eligible() {
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/x/a.txt"), 2);
+        write(&root.join("p/node_modules/a.js"), 2);
+        let a = assess(&root.join(r"p\x\..\node_modules"), &none(), &GitCache::default());
+        assert!(a.eligible.is_err());
+    }
+
+    #[test]
+    fn relative_path_is_not_eligible() {
+        let a = assess(Path::new(r"p\node_modules"), &none(), &GitCache::default());
+        assert!(a.eligible.is_err());
+    }
+
+    #[test]
+    fn missing_candidate_is_not_eligible() {
+        // canonicalize fails: never fall back to the raw path.
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        let a = assess(&root.join("p/node_modules"), &none(), &GitCache::default());
+        assert!(a.eligible.is_err());
     }
 }
