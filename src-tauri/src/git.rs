@@ -77,10 +77,17 @@ pub fn has_git_marker(dir: &Path) -> bool {
 
 /// The innermost repository containing `dir`. `Ok(None)` = not in a repo.
 /// Any git failure where a `.git` exists is an `Err` (never "no repo").
+///
+/// git silently skips a `.git` it doesn't recognise (a missing `HEAD`, say)
+/// and climbs to an outer repository, which may ignore the inner one
+/// entirely. So a `.git` anywhere from `dir` up to (not including) the top
+/// level git answered is an `Err`: the folder is never judged by an outer repo.
 pub fn toplevel(dir: &Path) -> Result<Option<PathBuf>, String> {
     match git(dir, &["rev-parse", "--show-toplevel"]) {
         Ok(o) if o.code == Some(0) => {
-            Ok(Some(PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())))
+            let top = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+            no_marker_below_top(dir, &top)?;
+            Ok(Some(top))
         }
         Ok(o) if has_git_marker(dir) => Err(format!("git error: {}", stderr(&o))),
         Ok(_) => Ok(None),
@@ -88,6 +95,26 @@ pub fn toplevel(dir: &Path) -> Result<Option<PathBuf>, String> {
         Err(ProcError::NotFound) => Ok(None),
         Err(e) => Err(format!("git failed: {e}")),
     }
+}
+
+/// `Ok` when no `.git` entry exists at `dir` or any ancestor strictly below
+/// `top`. Paths are compared normalized and case-insensitively; `top` not
+/// being an ancestor of `dir`, or any unreadable `.git`, is an `Err`.
+fn no_marker_below_top(dir: &Path, top: &Path) -> Result<(), String> {
+    let t = try_norm(top).map_err(|e| format!("repository can't be read: {e}"))?;
+    let d = try_norm(dir).map_err(|e| format!("folder can't be read: {e}"))?;
+    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let top_key = key(&t);
+    for a in d.ancestors() {
+        if key(a) == top_key {
+            return Ok(());
+        }
+        match std::fs::symlink_metadata(a.join(".git")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("Unrecognised repository at {}", a.display())),
+        }
+    }
+    Err("folder is not inside the repository git reported".into())
 }
 
 /// `path` relative to `top`, `/`-separated, judged on normalized paths with a
@@ -265,6 +292,24 @@ mod tests {
         assert_eq!(tracks_anything(&inner, &inner.join("dist")), Ok(true));
         let top = toplevel(&inner).unwrap().unwrap();
         assert!(top.ends_with("inner"));
+    }
+
+    #[test]
+    fn unrecognised_inner_repo_is_an_error() {
+        let (_t, root) = tmp();
+        let outer = root.join("outer");
+        git_repo(&outer);
+        write(&outer.join("a"), 1);
+        commit_all(&outer);
+        let inner = outer.join("inner");
+        git_repo(&inner);
+        fs::remove_file(inner.join(".git/HEAD")).unwrap();
+        fs::create_dir_all(inner.join("sub")).unwrap();
+        let e = toplevel(&inner.join("sub")).unwrap_err();
+        assert!(e.contains("Unrecognised repository"), "{e}");
+        assert!(toplevel(&inner).is_err());
+        // The outer repo itself is still answered normally.
+        assert!(toplevel(&outer).unwrap().unwrap().ends_with("outer"));
     }
 
     #[test]

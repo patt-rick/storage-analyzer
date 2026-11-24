@@ -274,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn broken_inner_repo_is_not_judged_by_the_outer_repo() {
+        // git skips a `.git` it doesn't recognise (no HEAD) and climbs to the
+        // outer repo, which ignores `inner/`: that must never read as eligible.
+        let (_t, root) = tmp();
+        let outer = root.join("outer");
+        git_repo(&outer);
+        fs::write(outer.join(".gitignore"), "inner/
+").unwrap();
+        commit_all(&outer);
+        let inner = outer.join("inner");
+        git_repo(&inner);
+        write(&inner.join("package.json"), 2);
+        write(&inner.join("dist/app.js"), 2);
+        commit_all(&inner);
+        fs::remove_file(inner.join(".git/HEAD")).unwrap();
+        let a = assess(&inner.join("dist"), &none(), &GitCache::default());
+        assert!(a.eligible.is_err(), "judged by the outer repo: {:?}", a.eligible);
+        assert_eq!(a.badge, GitBadge::Unknown);
+    }
+
+    #[test]
     fn unreadable_git_marker_is_not_eligible() {
         let (_t, root) = tmp();
         write(&root.join("p/package.json"), 2);
