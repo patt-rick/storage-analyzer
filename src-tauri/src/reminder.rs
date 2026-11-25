@@ -153,6 +153,7 @@ mod tests {
             pre_ticked,
             tick_reason: None,
             canonical: String::new(),
+            docker: None,
         }
     }
 

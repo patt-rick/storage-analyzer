@@ -25,8 +25,9 @@ pub const STOPPED: &str = "Stopped by you";
 /// already running finish (a cache tool runs to its end or its timeout),
 /// every other one is skipped ("Stopped by you").
 ///
-/// Results come back parallel kinds first, then the rest in the caller's
-/// order. Each item's bytes are measured on their own, so a file hard-linked
+/// Results come back parallel kinds first, then the rest one at a time:
+/// caches in the caller's order, then Docker (containers, images, build
+/// cache). Each item's bytes are measured on their own, so a file hard-linked
 /// into two cleaned items counts in both: summed totals may overstate.
 pub fn run_clean(
     cands: &[Candidate],
@@ -46,8 +47,10 @@ pub fn run_clean(
         on_item(&r);
         r
     };
-    let (par, seq): (Vec<&Candidate>, Vec<&Candidate>) =
+    let (par, mut seq): (Vec<&Candidate>, Vec<&Candidate>) =
         cands.iter().partition(|c| sources::cleans_in_parallel(c.kind));
+    // Caches as given, then Docker: containers, images, the build cache.
+    seq.sort_by_key(|c| sources::clean_rank(c));
     let work = || par.par_iter().map(|&c| one(c)).collect::<Vec<_>>();
     let mut out = match rayon::ThreadPoolBuilder::new().num_threads(4).build() {
         Ok(pool) => pool.install(work),
@@ -603,5 +606,50 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn one_at_a_time_items_run_caches_then_docker_containers_then_images() {
+        use crate::git::GitBadge;
+        use crate::sources::docker::{BUILD_CACHE_ID, CONTAINER_PREFIX, DANGLING_ID, UNUSED_ID};
+        let item = |id: &str, kind: CandidateKind| Candidate {
+            id: id.into(),
+            kind,
+            path: id.into(),
+            folder: id.into(),
+            project: "x".into(),
+            size: Some(1),
+            badge: GitBadge::NotApplicable,
+            last_touched: None,
+            eligible: true,
+            reason: None,
+            note: None,
+            pre_ticked: true,
+            tick_reason: None,
+            canonical: String::new(),
+            docker: None,
+        };
+        let container = format!("{CONTAINER_PREFIX}abc");
+        let cands = vec![
+            item(BUILD_CACHE_ID, CandidateKind::Docker),
+            item(UNUSED_ID, CandidateKind::Docker),
+            item("cache:npm", CandidateKind::Cache),
+            item(&container, CandidateKind::Docker),
+            item("cache:yarn", CandidateKind::Cache),
+            item(DANGLING_ID, CandidateKind::Docker),
+        ];
+        let order = Mutex::new(Vec::new());
+        let srcs = |_: &Arc<GitCache>| -> Result<Sources, String> {
+            Ok(vec![
+                Box::new(FakeSource::new(CandidateKind::Docker, vec![])),
+                Box::new(FakeSource::new(CandidateKind::Cache, vec![])),
+            ])
+        };
+        run_clean(&cands, &srcs, &AtomicBool::new(false), false, &|r| order.lock().unwrap().push(r.id.clone()));
+        assert_eq!(
+            order.into_inner().unwrap(),
+            ["cache:npm", "cache:yarn", container.as_str(), UNUSED_ID, DANGLING_ID, BUILD_CACHE_ID],
+            "caches as given, then containers, images (stable), the build cache"
+        );
     }
 }

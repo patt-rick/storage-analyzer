@@ -40,6 +40,9 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     if c.kind == CandidateKind::Cache {
         return caches::tick_decision(c);
     }
+    if c.kind == CandidateKind::Docker {
+        return crate::sources::docker::tick_decision(c);
+    }
     let f = c.folder.to_ascii_lowercase();
     if f == ".venv" || f == "venv" {
         return Err("Virtual environments may not rebuild exactly".into());
@@ -99,6 +102,7 @@ mod tests {
             pre_ticked: false,
             tick_reason: None,
             canonical: folder.into(),
+            docker: None,
         }
     }
 
@@ -159,5 +163,23 @@ mod tests {
         assert!(files > 1_700_000_000);
         assert_eq!(last_touched(t.path(), Some(files + 100)), Some(files + 100));
         assert_eq!(last_touched(t.path(), Some(1)), Some(files));
+    }
+
+    #[test]
+    fn docker_ticks_follow_the_spec() {
+        use crate::sources::docker::{BUILD_CACHE_ID, CONTAINER_PREFIX, DANGLING_ID, UNUSED_ID};
+        let row = |id: &str, size: u64| Candidate {
+            id: id.into(),
+            kind: CandidateKind::Docker,
+            size: Some(size),
+            last_touched: None,
+            ..cand("x", GitBadge::NotApplicable, 0, true)
+        };
+        assert!(pre_ticked(&row(DANGLING_ID, 1), NOW, 30));
+        assert!(pre_ticked(&row(BUILD_CACHE_ID, 1), NOW, 30));
+        assert!(!pre_ticked(&row(BUILD_CACHE_ID, 0), NOW, 30), "nothing to free");
+        assert!(!pre_ticked(&row(UNUSED_ID, 1 << 40), NOW, 30), "never");
+        assert!(!pre_ticked(&row(&format!("{CONTAINER_PREFIX}abc"), 1 << 40), NOW, 30), "never");
+        assert!(!pre_ticked(&row("docker:other", 1), NOW, 30));
     }
 }

@@ -354,6 +354,7 @@ pub fn build_candidate(path: &Path, skip: &SkipSet, git: &GitCache, now: i64, ag
         canonical: fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        docker: None,
     };
     defaults::apply_tick(&mut c, now, age_days);
     // "Git state unknown" made specific when it can be (a repository with

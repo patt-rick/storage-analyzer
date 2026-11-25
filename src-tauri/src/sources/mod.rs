@@ -1,6 +1,7 @@
 //! Where candidates come from. Each source finds its own candidates, says
 //! what a fresh measurement rules out, and re-checks and cleans its own items.
 pub mod caches;
+pub mod docker;
 pub mod project;
 
 use std::path::PathBuf;
@@ -53,12 +54,21 @@ pub fn cleans_in_parallel(kind: CandidateKind) -> bool {
     kind == CandidateKind::ProjectFolder
 }
 
+/// Order of the one-at-a-time items (stable): caches as given, then Docker:
+/// stopped containers, images, the build cache (spec: containers first).
+pub fn clean_rank(c: &Candidate) -> u8 {
+    match c.kind {
+        CandidateKind::Docker => docker::clean_rank(&c.id),
+        _ => 0,
+    }
+}
+
 pub fn source_for(sources: &[Box<dyn Source>], kind: CandidateKind) -> Option<&dyn Source> {
     sources.iter().find(|s| s.kind() == kind).map(|s| s.as_ref())
 }
 
 /// The sources for a real scan or clean, from the user's settings. Caches
-/// are checked whatever the roots are. `git` is shared by every build
+/// and Docker are checked whatever the roots are. `git` is shared by every build
 /// during one clean (`Arc::default()` for a scan).
 pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
     let srcs: Sources = vec![
@@ -68,6 +78,7 @@ pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
             git,
         )),
         Box::new(caches::CacheSource::standard(settings)),
+        Box::new(docker::DockerSource::standard()),
     ];
     debug_assert!(one_source_per_kind(&srcs), "every kind needs exactly one source");
     srcs
@@ -78,9 +89,9 @@ pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
 fn one_source_per_kind(srcs: &Sources) -> bool {
     // Exhaustive: a new kind fails to compile here until it is listed below.
     match CandidateKind::ProjectFolder {
-        CandidateKind::ProjectFolder | CandidateKind::Cache => {}
+        CandidateKind::ProjectFolder | CandidateKind::Cache | CandidateKind::Docker => {}
     }
-    [CandidateKind::ProjectFolder, CandidateKind::Cache]
+    [CandidateKind::ProjectFolder, CandidateKind::Cache, CandidateKind::Docker]
         .into_iter()
         .all(|k| srcs.iter().filter(|s| s.kind() == k).count() == 1)
 }

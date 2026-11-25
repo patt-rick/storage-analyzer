@@ -16,7 +16,7 @@ use crate::delete;
 use crate::git::GitBadge;
 use crate::model::{Candidate, CandidateKind, CleanOutcome};
 use crate::platform;
-use crate::proc::{Output, ProcError, SystemTools, Tools, TOOL_TIMEOUT, VERSION_TIMEOUT};
+use crate::proc::{exit_text, last_line, Output, ProcError, SystemTools, Tools, TOOL_TIMEOUT, VERSION_TIMEOUT};
 use crate::running::{ProcInfo, Processes, SystemProcesses};
 use crate::safety;
 use crate::size::{self, Measured};
@@ -705,6 +705,7 @@ impl CacheSource {
             pre_ticked: false,
             tick_reason: None,
             canonical,
+            docker: None,
         };
         defaults::apply_tick(&mut c, ctx.now, ctx.age_days);
         c
@@ -928,17 +929,6 @@ fn remaining(path: &Path) -> u64 {
     }
 }
 
-fn exit_text(code: Option<i32>) -> String {
-    code.map_or_else(|| "no exit code".to_string(), |c| format!("exit code {c}"))
-}
-
-/// The last non-empty line of a tool's error output, at most 200 characters.
-fn last_line(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no message");
-    line.chars().take(200).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,6 +1058,7 @@ mod tests {
             pre_ticked: false,
             tick_reason: None,
             canonical: String::new(),
+            docker: None,
         }
     }
 

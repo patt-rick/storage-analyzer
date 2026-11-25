@@ -899,6 +899,7 @@ mod tests {
             pre_ticked: false,
             tick_reason: None,
             canonical: path.into(),
+            docker: None,
         }
     }
 

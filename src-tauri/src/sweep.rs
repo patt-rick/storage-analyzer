@@ -148,19 +148,29 @@ pub fn run_scan(input: &ScanInput, cancel: &AtomicBool, sink: &dyn ScanSink) -> 
             }
         })
     });
-    let mut cands = first.into_inner().unwrap().kept;
-    drop_nested(&mut cands, input.now, input.age_days);
+    // Rows without a folder (Docker) arrive sized from their own tool's
+    // figures: never walked, never folded into folders.
+    let (mut folders, others): (Vec<Candidate>, Vec<Candidate>) =
+        first.into_inner().unwrap().kept.into_iter().partition(|c| c.kind.has_folder());
+    drop_nested(&mut folders, input.now, input.age_days);
 
     // One hard-link set for the whole scan, project folders measured first:
     // a file a pnpm project hard-links from the store counts toward the
     // project, so the store shows roughly what pruning can free.
     let seen = Seen::default();
     for projects in [true, false] {
-        cands
+        folders
             .par_iter_mut()
             .filter(|c| (c.kind == CandidateKind::ProjectFolder) == projects)
             .for_each(|c| size_one(c, input, &seen, cancel, sink));
     }
+    for c in &others {
+        if let Some(size) = c.size {
+            sink.sized(&c.id, size, c.note.as_deref());
+        }
+    }
+    let mut cands = folders;
+    cands.extend(others);
     cands.sort_by_key(|c| std::cmp::Reverse(c.size));
 
     ScanResult {
@@ -679,5 +689,52 @@ mod tests {
                 assert_eq!(r.candidates[0].id, first, "{order}");
             }
         }
+    }
+
+    #[test]
+    fn docker_rows_are_neither_walked_nor_folded_into_folders() {
+        let (_t, root) = tmp();
+        let docker = |id: &str, path: &str, size: u64| Candidate {
+            id: id.into(),
+            kind: CandidateKind::Docker,
+            path: path.into(),
+            folder: id.into(),
+            project: "Docker".into(),
+            size: Some(size),
+            badge: GitBadge::NotApplicable,
+            last_touched: None,
+            eligible: true,
+            reason: None,
+            note: Some("n".into()),
+            pre_ticked: true,
+            tick_reason: None,
+            canonical: String::new(),
+            docker: None,
+        };
+        // Paths that would nest, or name a real folder, if they were folders.
+        let rows = vec![
+            docker("docker:a", "Docker (x): a", 5),
+            docker("docker:b", r"Docker (x): a\b", 7),
+            docker("docker:c", &root.to_string_lossy(), 9),
+        ];
+        let input = ScanInput {
+            scan_id: "s1".into(),
+            now: now_secs(),
+            age_days: 30,
+            sources: vec![Box::new(FakeSource::new(CandidateKind::Docker, rows))],
+        };
+        let sink = VecSink::default();
+        let r = run_scan(&input, &AtomicBool::new(false), &sink);
+        let mut got: Vec<(String, Option<u64>, bool)> =
+            r.candidates.iter().map(|c| (c.id.clone(), c.size, c.eligible)).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [("docker:a".into(), Some(5), true), ("docker:b".into(), Some(7), true), ("docker:c".into(), Some(9), true)],
+            "sizes are Docker's, nothing dropped or refused"
+        );
+        let mut sized = sink.sized.lock().unwrap().clone();
+        sized.sort();
+        assert_eq!(sized, [("docker:a".to_string(), 5), ("docker:b".to_string(), 7), ("docker:c".to_string(), 9)]);
     }
 }

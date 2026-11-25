@@ -474,11 +474,35 @@ fn run_tool(
     wait_output(cmd, timeout, AfterExit::StatusOnly)
 }
 
+pub fn exit_text(code: Option<i32>) -> String {
+    code.map_or_else(|| "no exit code".to_string(), |c| format!("exit code {c}"))
+}
+
+/// The last non-empty line of a tool's error output, at most 200 characters.
+pub fn last_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no message");
+    line.chars().take(200).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const NO_ARGS: [&str; 0] = [];
+
+    #[test]
+    fn last_line_and_exit_text_read_like_before() {
+        assert_eq!(last_line(b"first
+
+Error: nope  
+
+"), "Error: nope");
+        assert_eq!(last_line(b""), "no message");
+        assert_eq!(last_line("x".repeat(300).as_bytes()).len(), 200);
+        assert_eq!(exit_text(Some(1)), "exit code 1");
+        assert_eq!(exit_text(None), "no exit code");
+    }
 
     use crate::testutil::{tmp, with_env, write};
     use std::fs;
