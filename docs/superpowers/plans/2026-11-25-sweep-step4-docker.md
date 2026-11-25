@@ -1900,3 +1900,17 @@ The reviewer checked the snippets against the code and the fixtures. Every fixtu
   - The clean-order test builds its candidates inline (no `FakeSource::sample`).
   - `no_removal_ever_widens` asserts the exact argument lists.
 - **Not taken:** writing ids and tags into `history.jsonl`. The line records the row's path label, as for caches; a follow-up if wanted.
+
+## Opus review of the finished work (2026-11-25) and how it was folded in
+
+No critical or high finding. The reviewer traced removal safety, the environment handling, the scan-pipeline split and the frontend, and found no weakened step 1–3 test. Taken:
+- **Prune target (verified live):** by default `docker builder prune` *is* `docker buildx prune` (Docker Desktop 29.8.2), and a `builder` alias could route it to buildx even with `DOCKER_BUILDKIT=0`. The prune is now `docker --context=X buildx prune -f --builder=X`. buildx refuses to let any other builder take a context's name ("already exists as context builder", checked live), so this is always the context's own docker-driver builder. `DOCKER_BUILDKIT=0` is gone.
+- **Images tagged in several repositories:** `rmi <id>` refuses them without `--force`. They are reported ("… is tagged in several repositories; remove it in Docker") without running anything.
+- **`rmi --no-prune`:** untagged parents the dialog never listed are kept.
+- **Tests added:** an image untagged since the scan, a dangling image tagged since the scan, a container row whose items name another stopped container, multi-repository tags, and telling a repository from a registry port.
+- **Dialog wording:** "exactly the images listed here" (tagged images are listed by tag).
+
+Left as follow-ups (low):
+- Stop is honoured between rows, not between the `rmi`s of one row.
+- Each Docker row re-reads Docker's state (several calls).
+- A Partial result's freed figure is engine-wide, so the stored row shrinks by it.

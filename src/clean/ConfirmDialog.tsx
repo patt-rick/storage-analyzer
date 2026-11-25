@@ -68,8 +68,8 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
         )}
         {hasDocker && (
           <p id={dockerId}>
-            Docker items are removed with docker itself, one at a time: stopped containers first, then images by the
-            exact ids listed here, then the build cache. A removed container can't be restored; its volumes stay.
+            Docker items are removed with docker itself, one at a time: stopped containers first, then exactly the
+            images listed here, then the build cache. A removed container can't be restored; its volumes stay.
             Docker Desktop's disk file shrinks only after it is compacted.
           </p>
         )}

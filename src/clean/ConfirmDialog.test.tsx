@@ -253,7 +253,7 @@ test("Docker items are listed with what goes and how", () => {
   expect(screen.getByText("app:v1, app:latest")).toBeTruthy();
   expect(screen.getByText("333333333333")).toBeTruthy();
   expect(dialog.getAttribute("aria-describedby")!.split(" ").length).toBe(2);
-  expect(dialog.textContent).toContain("stopped containers first, then images by the exact ids listed here");
+  expect(dialog.textContent).toContain("stopped containers first, then exactly the images listed here");
   expect(dialog.textContent).toContain("its volumes stay");
   expect(dialog.textContent).toContain("shrinks only after it is compacted");
 });

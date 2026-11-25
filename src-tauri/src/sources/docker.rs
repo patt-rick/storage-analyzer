@@ -25,9 +25,6 @@ pub const DETECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// `BUILDX_BUILDER`, …): removed for every run.
 const DOCKER_VARS: &[&str] = &["DOCKER_", "BUILDX_"];
 const ENV: &[(&str, &str)] = &[("NoDefaultCurrentDirectoryInExePath", "1")];
-/// The build-cache prune: the CLI's own `builder prune` (the engine's prune
-/// API), never a buildx builder the user selected elsewhere.
-const PRUNE_ENV: &[(&str, &str)] = &[("NoDefaultCurrentDirectoryInExePath", "1"), ("DOCKER_BUILDKIT", "0")];
 
 pub const ENGINE_ID: &str = "docker:engine";
 pub const DANGLING_ID: &str = "docker:dangling-images";
@@ -461,6 +458,17 @@ pub fn clean_rank(id: &str) -> u8 {
     }
 }
 
+/// Do the tags shown for `id` name more than one repository?
+fn in_several_repositories(shown: &DockerRef, id: &str) -> bool {
+    let repo = |label: &str| label.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).map_or(label, |(r, _)| r).to_string();
+    shown.items.iter().find(|i| i.id == id).is_some_and(|i| {
+        let mut repos: Vec<String> = i.labels.iter().map(|l| repo(l)).collect();
+        repos.sort();
+        repos.dedup();
+        repos.len() > 1
+    })
+}
+
 fn sorted(v: &[String]) -> Vec<&str> {
     let mut v: Vec<&str> = v.iter().map(String::as_str).collect();
     v.sort_unstable();
@@ -524,15 +532,32 @@ impl DockerSource {
         };
         // One command per id, so each failure is reported (Decision 8). Ids
         // are checked hex (never a flag); `--` ends the options anyway.
-        let (commands, env): (Vec<Vec<&str>>, &[(&str, &str)]) = if c.id == BUILD_CACHE_ID {
-            (vec![vec!["builder", "prune", "-f"]], PRUNE_ENV)
+        //
+        // The build cache: buildx's builder named after the context is always
+        // that context's own docker-driver builder (buildx refuses any other
+        // builder that name), so the prune reaches the engine whose cache was
+        // measured, whatever builder or alias the user selected.
+        let builder = format!("--builder={}", e.context);
+        let commands: Vec<Vec<&str>> = if c.id == BUILD_CACHE_ID {
+            vec![vec!["buildx", "prune", "-f", builder.as_str()]]
+        } else if c.id.starts_with(CONTAINER_PREFIX) {
+            ids.iter().map(|id| vec!["rm", "--", id.as_str()]).collect()
         } else {
-            let verb = if c.id.starts_with(CONTAINER_PREFIX) { "rm" } else { "rmi" };
-            (ids.iter().map(|id| vec![verb, "--", id.as_str()]).collect(), ENV)
+            // `--no-prune`: never the untagged parents the dialog didn't list.
+            ids.iter().map(|id| vec!["rmi", "--no-prune", "--", id.as_str()]).collect()
         };
         let mut failures = Vec::new();
+        // Tagged in several repositories: `docker rmi <id>` refuses without
+        // `--force`, which Sweep never uses. Said plainly, nothing run.
+        let several: Vec<&String> = ids.iter().filter(|id| in_several_repositories(shown, id)).collect();
+        for id in &several {
+            failures.push(format!("{} is tagged in several repositories; remove it in Docker", short_id(id)));
+        }
+        let commands: Vec<Vec<&str>> =
+            commands.into_iter().filter(|cmd| !several.iter().any(|id| cmd.last() == Some(&id.as_str()))).collect();
+        let attempted = commands.len() + several.len();
         for cmd in &commands {
-            match self.docker(&e, cmd, env, TOOL_TIMEOUT) {
+            match self.docker(&e, cmd, ENV, TOOL_TIMEOUT) {
                 Ok(o) if o.code == Some(0) => {}
                 Ok(o) => failures.push(format!("docker {} failed ({}): {}", cmd[0], exit_text(o.code), last_line(&o.stderr))),
                 Err(err) => failures.push(format!("docker {} {err}", cmd[0])),
@@ -544,7 +569,7 @@ impl DockerSource {
             1 => first.clone(),
             n => format!("{first}, and {} more", n - 1),
         };
-        if failures.len() == commands.len() && freed == 0 {
+        if failures.len() == attempted && freed == 0 {
             CleanOutcome::Failed { reason }
         } else {
             CleanOutcome::Partial { freed, reason }
@@ -1074,8 +1099,8 @@ mod tests {
         // Each row, the one command it may run, exactly.
         let cases = [
             ("demo-mysql", 32_800, strings(&["--context=desktop-linux", "rm", "--", MYSQL])),
-            (UNUSED_ID, 333_300, strings(&["--context=desktop-linux", "rmi", "--", IMG])),
-            (BUILD_CACHE_ID, 53_560, strings(&["--context=desktop-linux", "builder", "prune", "-f"])),
+            (UNUSED_ID, 333_300, strings(&["--context=desktop-linux", "rmi", "--no-prune", "--", IMG])),
+            (BUILD_CACHE_ID, 53_560, strings(&["--context=desktop-linux", "buildx", "prune", "-f", "--builder=desktop-linux"])),
         ];
         for (id, freed, want) in cases {
             let c = scanned(id);
@@ -1086,14 +1111,14 @@ mod tests {
     }
 
     #[test]
-    fn the_build_cache_prune_never_goes_to_a_buildx_builder() {
+    fn the_build_cache_prune_is_pinned_to_the_contexts_own_builder() {
         let c = scanned(BUILD_CACHE_ID);
         let (src, calls) = engine_freeing(DF_V.to_vec(), 1, |_| ok(b""));
         src.clean(&c, false);
         let r = removals(&calls);
         assert_eq!(r.len(), 1);
-        assert!(r[0].env.contains(&("DOCKER_BUILDKIT".to_string(), "0".to_string())), "{:?}", r[0].env);
-        assert_eq!(r[0].removed, ["DOCKER_", "BUILDX_"], "set after the inherited ones are removed");
+        assert!(r[0].args.contains(&"--builder=desktop-linux".to_string()), "{:?}", r[0].args);
+        assert_eq!(r[0].removed, ["DOCKER_", "BUILDX_"], "no inherited BUILDX_BUILDER");
     }
 
     #[test]
@@ -1110,8 +1135,8 @@ mod tests {
         assert_eq!(
             removal_args(&calls),
             [
-                strings(&["--context=desktop-linux", "rmi", "--", &img_id(1)]),
-                strings(&["--context=desktop-linux", "rmi", "--", &img_id(2)]),
+                strings(&["--context=desktop-linux", "rmi", "--no-prune", "--", &img_id(1)]),
+                strings(&["--context=desktop-linux", "rmi", "--no-prune", "--", &img_id(2)]),
             ]
         );
     }
@@ -1147,7 +1172,7 @@ mod tests {
         assert_eq!(src.clean(&shown, false), CleanOutcome::Freed { bytes: 2_000_000 });
         assert_eq!(
             removal_args(&calls),
-            [strings(&["--context=desktop-linux", "rmi", "--", &img_id(2)])],
+            [strings(&["--context=desktop-linux", "rmi", "--no-prune", "--", &img_id(2)])],
             "re-tagged, gone and never-shown images are left alone"
         );
     }
@@ -1161,6 +1186,87 @@ mod tests {
         let (src, calls) = engine_freeing(in_use, 0, |_| ok(b""));
         assert!(matches!(src.clean(&shown, false), CleanOutcome::Skipped { .. }));
         assert!(removals(&calls).is_empty());
+
+        // Untagged since the scan: it is dangling now, not the image shown.
+        let untagged = String::from_utf8_lossy(DF_V)
+            .replacen(r#""Repository": "node""#, r#""Repository": "<none>""#, 1)
+            .replacen(r#""Tag": "24-alpine""#, r#""Tag": "<none>""#, 1)
+            .into_bytes();
+        let (src, calls) = engine_freeing(untagged, 0, |_| ok(b""));
+        assert!(matches!(src.clean(&shown, false), CleanOutcome::Skipped { .. }));
+        assert!(removals(&calls).is_empty());
+    }
+
+    #[test]
+    fn a_dangling_image_tagged_since_the_scan_is_left_alone() {
+        let json = df(&image(&img_id(1), NONE, NONE, "0", "1GB"), "", "");
+        let j = json.clone();
+        let (src, _) = source(move |args| match argv(args).as_slice() {
+            ["context", "inspect"] => ok(CONTEXT),
+            _ => ok(&j),
+        });
+        let c = detect(&src).remove(0);
+        assert_eq!(c.id, DANGLING_ID);
+        let tagged = df(&image(&img_id(1), "keep", "1", "0", "1GB"), "", "");
+        let (src, calls) = engine_freeing(tagged, 0, |_| ok(b""));
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Skipped { .. }));
+        assert!(removals(&calls).is_empty());
+    }
+
+    #[test]
+    fn a_container_row_acts_only_on_its_own_container() {
+        // The row is demo-mysql, but its items name another stopped container
+        // that exists: neither is removed.
+        let mut c = scanned("demo-mysql");
+        let other = scanned("web-auth-e2e-1").docker.unwrap().items;
+        c.docker.as_mut().unwrap().items = other;
+        let (src, calls) = engine_freeing(DF_V.to_vec(), 0, |_| ok(b""));
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Skipped { .. }));
+        assert!(removals(&calls).is_empty());
+    }
+
+    #[test]
+    fn an_image_tagged_in_several_repositories_is_reported_not_forced() {
+        let json = df(
+            &[
+                image(&img_id(1), "app", "1", "0", "1MB"),
+                image(&img_id(1), "registry.example.com:5000/app", "1", "0", "1MB"),
+                image(&img_id(2), "solo", "1", "0", "2MB"),
+            ]
+            .join(","),
+            "",
+            "",
+        );
+        let j = json.clone();
+        let (src, _) = source(move |args| match argv(args).as_slice() {
+            ["context", "inspect"] => ok(CONTEXT),
+            _ => ok(&j),
+        });
+        let c = detect(&src).remove(0);
+        assert_eq!(c.id, UNUSED_ID);
+        let (src, calls) = engine_freeing(json, 2_000_000, |_| ok(b""));
+        assert_eq!(
+            src.clean(&c, false),
+            CleanOutcome::Partial {
+                freed: 2_000_000,
+                reason: "111111111111 is tagged in several repositories; remove it in Docker".into(),
+            }
+        );
+        assert_eq!(removal_args(&calls), [strings(&["--context=desktop-linux", "rmi", "--no-prune", "--", &img_id(2)])]);
+    }
+
+    #[test]
+    fn repositories_are_told_apart_from_tags_and_registry_ports() {
+        let shown = |labels: &[&str]| DockerRef {
+            context: "c".into(),
+            endpoint: "e".into(),
+            items: vec![DockerItem { id: "x".into(), labels: labels.iter().map(|s| s.to_string()).collect() }],
+        };
+        assert!(!in_several_repositories(&shown(&["app:1", "app:latest"]), "x"));
+        assert!(!in_several_repositories(&shown(&["host:5000/app:1", "host:5000/app:2"]), "x"));
+        assert!(!in_several_repositories(&shown(&["host:5000/app"]), "x"), "a digest-only label is its repository");
+        assert!(in_several_repositories(&shown(&["app:1", "other:1"]), "x"));
+        assert!(in_several_repositories(&shown(&["app:1", "host:5000/app:1"]), "x"));
     }
 
     #[test]
