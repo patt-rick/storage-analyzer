@@ -40,15 +40,22 @@ impl ScanState {
     }
 
     /// Keep a finished scan's result, if it is still the wanted one.
-    pub fn finish(&mut self, generation: u64, root_path: PathBuf, tree: FileNode, summary: ScanSummary) -> bool {
+    /// `Ok(old tree)` / `Err(this tree)`: a tree to drop by the caller, off
+    /// the lock (a big one takes a while to free).
+    pub fn finish(
+        &mut self,
+        generation: u64,
+        root_path: PathBuf,
+        tree: FileNode,
+        summary: ScanSummary,
+    ) -> Result<Option<FileNode>, FileNode> {
         if generation != self.generation {
-            return false;
+            return Err(tree);
         }
         self.running = None;
         self.root_path = Some(root_path);
-        self.root = Some(tree);
         self.summary = Some(summary);
-        true
+        Ok(self.root.replace(tree))
     }
 
     /// The window closed (spec: idle footprint): stop a running scan and
@@ -105,7 +112,8 @@ pub async fn scan(
         let d2 = done.clone();
         let app2 = app_for_thread.clone();
         let emitter = thread::spawn(move || {
-            while !d2.load(Ordering::Relaxed) {
+            // A stopped scan says nothing more (a newer one may be listening).
+            while !d2.load(Ordering::Relaxed) && !p2.cancel.load(Ordering::Relaxed) {
                 let _ = app2.emit(
                     "scan-progress",
                     ScanProgressEvent {
@@ -159,11 +167,16 @@ pub async fn scan(
         drive_free,
     };
 
-    let mut guard = state.lock().map_err(|_| "state poisoned".to_string())?;
-    if !guard.finish(generation, root_path, tree, summary.clone()) {
-        return Err("Scan stopped".into());
+    let kept = state.lock().map_err(|_| "state poisoned".to_string())?.finish(generation, root_path, tree, summary.clone());
+    // Freed off the lock and off this thread: the UI's queries wait on the lock.
+    let (result, drop_me) = match kept {
+        Ok(old) => (Ok(summary), old),
+        Err(stale) => (Err("Scan stopped".to_string()), Some(stale)),
+    };
+    if let Some(t) = drop_me {
+        thread::spawn(move || drop(t));
     }
-    Ok(summary)
+    result
 }
 
 fn with_node<T>(
@@ -270,23 +283,25 @@ mod tests {
         let (g1, p1) = s.begin();
         let (g2, _p2) = s.begin();
         assert!(p1.cancel.load(Ordering::Relaxed), "the older walk is stopped");
-        assert!(!s.finish(g1, "C:\\a".into(), node(), summary()), "a stale result is dropped");
+        assert!(s.finish(g1, "C:\\a".into(), node(), summary()).is_err(), "a stale result is dropped");
         assert!(s.root.is_none());
-        assert!(s.finish(g2, "C:\\b".into(), node(), summary()));
+        assert!(matches!(s.finish(g2, "C:\\b".into(), node(), summary()), Ok(None)));
         assert!(s.root.is_some());
+        let (g3, _) = s.begin();
+        assert!(matches!(s.finish(g3, "C:\\c".into(), node(), summary()), Ok(Some(_))), "the old tree is handed back");
     }
 
     #[test]
     fn closing_the_window_drops_the_tree_and_stops_a_running_scan() {
         let mut s = ScanState::default();
         let (g, _) = s.begin();
-        assert!(s.finish(g, "C:\\a".into(), node(), summary()));
+        assert!(s.finish(g, "C:\\a".into(), node(), summary()).is_ok());
         assert!(s.clear().is_some(), "the held tree is handed back to be dropped");
         assert!(s.root.is_none() && s.summary.is_none() && s.root_path.is_none());
 
         let (g, p) = s.begin();
         assert!(s.clear().is_none());
         assert!(p.cancel.load(Ordering::Relaxed), "the running walk is stopped");
-        assert!(!s.finish(g, "C:\\a".into(), node(), summary()), "and its result never stored");
+        assert!(s.finish(g, "C:\\a".into(), node(), summary()).is_err(), "and its result never stored");
     }
 }

@@ -69,6 +69,8 @@ export function ExploreView() {
   // Only the newest navigation's answers are shown (fast clicks, a rescan).
   const nav = useRef(0);
   const unlisten = useRef<(() => void) | null>(null);
+  // One scan at a time, whatever the button's state.
+  const busy = useRef(false);
   const hideTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -118,14 +120,19 @@ export function ExploreView() {
       setHint("Pick a drive or folder first.");
       return;
     }
+    if (busy.current) return;
+    busy.current = true;
     const t = target;
+    // Older navigations are stale now.
+    nav.current++;
     setScanning(true);
     setError(null);
     window.clearTimeout(hideTimer.current);
     setProgress({ text: "", pct: 0 });
+    let off: (() => void) | null = null;
     try {
       // Listening before the scan starts, so no progress event is missed.
-      unlisten.current = await exploreApi.onScanProgress((p) => {
+      off = await exploreApi.onScanProgress((p) => {
         const text =
           `${p.files.toLocaleString()} files · ${humanSize(p.bytes)}` +
           (p.inaccessible ? ` · ${p.inaccessible} skipped` : "") +
@@ -134,6 +141,7 @@ export function ExploreView() {
         const pct = t.driveTotal ? Math.min(100, (p.bytes / t.driveTotal) * 100) : 40;
         setProgress({ text, pct });
       });
+      unlisten.current = off;
       const s = await exploreApi.scan(t.path, effectiveExcludes(prefs));
       setSummary(s);
       setProgress((p) => p && { ...p, pct: 100 });
@@ -149,8 +157,9 @@ export function ExploreView() {
     } catch (e) {
       setError(`Error: ${e}`);
     } finally {
-      unlisten.current?.();
-      unlisten.current = null;
+      off?.();
+      if (unlisten.current === off) unlisten.current = null;
+      busy.current = false;
       setScanning(false);
       hideTimer.current = window.setTimeout(() => setProgress(null), 600);
     }

@@ -61,7 +61,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == window::MAIN {
-                    let tree = window.state::<SharedScan>().lock().ok().and_then(|mut s| s.clear());
+                    let tree = window.state::<SharedScan>().lock().unwrap_or_else(|e| e.into_inner()).clear();
                     std::thread::spawn(move || drop(tree));
                 }
             }

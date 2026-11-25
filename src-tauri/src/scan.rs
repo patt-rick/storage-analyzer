@@ -115,6 +115,10 @@ fn build_dir(path: &Path, name: String, excluder: &Excluder, progress: &Progress
 
 /// Build a node from a `read_dir` entry, using its cached type/metadata.
 fn node_from_entry(entry: &DirEntry, excluder: &Excluder, progress: &Progress) -> Option<FileNode> {
+    // Stopped: a folder with very many files stops mid-listing too.
+    if progress.cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let ft = entry.file_type().ok()?;
     if ft.is_symlink() {
         return None; // never follow symlinks/junctions

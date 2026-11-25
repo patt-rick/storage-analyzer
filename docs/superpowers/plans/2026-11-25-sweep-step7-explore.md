@@ -81,3 +81,41 @@ Build step 7 of 7.
   - Full checks plus `npx tauri build --debug --no-bundle`.
   - Opus review of the finished work, folded in.
   - Update the progress memory. Then the final report.
+
+## Opus plan review (2026-11-25) and how it was folded in
+
+- **Critical: closing the window mid-scan didn't stop the walk.** `Progress` gained a `cancel` flag that the walk checks. `ScanState::begin` stops the previous scan and bumps the generation, and `clear` stops the running one. Only the current generation's result is stored.
+- **High:**
+  - The Explore types keep the Rust structs' snake_case names (`exploreApi.ts`, copied from the old `api.ts`).
+  - The held tree is dropped on a separate thread.
+  - The README says a whole-drive scan needs a few hundred MB, and the exclusions hint says so too.
+- **Medium:**
+  - The scan listens before it starts.
+  - Scan is disabled while running.
+  - Stale navigation answers are ignored.
+  - The bar is relative to the selected drive, 40% for a picked folder.
+  - Errors stay on screen.
+  - A tray Rescan switches to the Clean tab.
+  - The treemap observes its panel, skips drawing at 0×0 and redraws when shown.
+  - The hit test uses the canvas offset.
+- **Low:**
+  - Every parity detail listed: "(empty folder)", "No files", the target header and "Pick a drive or folder first.", the exclusion count hidden at 0, Largest files as the default tab, the progress hidden after 600 ms, the treemap label rules.
+  - Breadcrumbs join without doubling the separator.
+  - ARIA tab roles.
+
+## Opus review of the finished work (2026-11-25) and how it was folded in
+
+No critical or high finding. A cancelled scan can never store a cut-short tree, since cancel is only set together with a generation bump. Taken:
+- **Medium:**
+  - A finished scan's old tree, and a rejected stale tree, are dropped off the lock and off the thread (`finish` hands them back).
+  - A scan is guarded by a ref and keeps its own unlisten function, so overlapping clicks can't cross listeners.
+- **Low:**
+  - A stopped scan stops emitting `scan-progress`.
+  - The walk also checks cancel per entry.
+  - The window-close handler clears even a poisoned lock.
+  - Starting a scan makes older navigations stale.
+- **Tests:** a Treemap test with a stubbed canvas (click opens a folder tile, right-click reveals, hover names it, nothing is hit at 0×0), and the progress callback reset between tests.
+- **Not taken (low):**
+  - A redraw on DPR-only changes.
+  - Arrow-key navigation between tabs.
+  - A manual check that scroll position survives a tab switch.

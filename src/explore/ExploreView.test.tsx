@@ -44,6 +44,7 @@ const node = (name: string, size: number, dir = true, kids = 1, parent = "C:\\")
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  h.progress = null;
   h.api.listDrives.mockResolvedValue([
     { name: "C:\\", total: 100 * GB, free: 40 * GB },
     { name: "D:\\", total: 50 * GB, free: 10 * GB },
