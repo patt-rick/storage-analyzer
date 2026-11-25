@@ -1,3 +1,4 @@
+mod autostart;
 mod background;
 mod categories;
 mod clean;

@@ -186,3 +186,25 @@ impl Drop for Deny {
         }
     }
 }
+
+/// A throwaway `HKCU\Software\SweepTest-<pid>-<n>` key, deleted (with its
+/// values) on drop. Tests never write the real Run key.
+pub struct TestKey(pub String);
+
+impl TestKey {
+    pub fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        TestKey(format!(r"Software\SweepTest-{}-{n}", std::process::id()))
+    }
+}
+
+impl Drop for TestKey {
+    fn drop(&mut self) {
+        use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+        let k: Vec<u16> = self.0.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(k.as_ptr()));
+        }
+    }
+}

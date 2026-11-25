@@ -8,7 +8,9 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_FILES, ERROR_SUCCESS, HANDLE, WIN32_ERROR,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileIdBothDirectoryInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
@@ -209,9 +211,103 @@ pub fn windows_dir() -> Option<std::path::PathBuf> {
     (n > 0 && n < buf.len()).then(|| std::path::PathBuf::from(OsString::from_wide(&buf[..n])))
 }
 
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn win32(e: WIN32_ERROR) -> io::Result<()> {
+    if e == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(e.0 as i32))
+    }
+}
+
+/// A `REG_SZ` value under `HKEY_CURRENT_USER\<key>`; `None` if the key or
+/// the value doesn't exist.
+pub fn user_reg_get(key: &str, name: &str) -> io::Result<Option<String>> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let (k, n) = (wide(key), wide(name));
+    let get = |buf: Option<&mut [u16]>, len: &mut u32| unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            PCWSTR(n.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            buf.map(|b| b.as_mut_ptr().cast()),
+            Some(std::ptr::from_mut(len)),
+        )
+    };
+    // The value may grow between asking its size and reading it: retry.
+    for _ in 0..3 {
+        let mut len = 0u32;
+        let r = get(None, &mut len);
+        if r == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        win32(r)?;
+        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+        let r = get(Some(&mut buf), &mut len);
+        if r == ERROR_MORE_DATA {
+            continue;
+        }
+        if r == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        win32(r)?;
+        let chars = ((len as usize) / 2).min(buf.len());
+        let s = &buf[..chars];
+        let s = s.strip_suffix(&[0]).unwrap_or(s);
+        return Ok(Some(String::from_utf16_lossy(s)));
+    }
+    Err(io::Error::other("registry value kept changing"))
+}
+
+/// Set a `REG_SZ` value under `HKEY_CURRENT_USER\<key>` (the key is created
+/// if missing).
+pub fn user_reg_set(key: &str, name: &str, data: &str) -> io::Result<()> {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let (k, n, d) = (wide(key), wide(name), wide(data));
+    win32(unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            PCWSTR(n.as_ptr()),
+            REG_SZ.0,
+            Some(d.as_ptr().cast()),
+            (d.len() * 2) as u32,
+        )
+    })
+}
+
+/// Remove a value under `HKEY_CURRENT_USER\<key>`; a missing one is fine.
+pub fn user_reg_delete(key: &str, name: &str) -> io::Result<()> {
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER};
+    let (k, n) = (wide(key), wide(name));
+    let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr())) };
+    if r == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    win32(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_registry_strings_round_trip() {
+        let key = crate::testutil::TestKey::new();
+        assert_eq!(user_reg_get(&key.0, "v").unwrap(), None, "no key yet");
+        let data = r#""C:\Program Files\Sweep\Sweep.exe" --background"#;
+        user_reg_set(&key.0, "v", data).unwrap();
+        assert_eq!(user_reg_get(&key.0, "v").unwrap().as_deref(), Some(data));
+        assert_eq!(user_reg_get(&key.0, "other").unwrap(), None, "no such value");
+        user_reg_delete(&key.0, "v").unwrap();
+        assert_eq!(user_reg_get(&key.0, "v").unwrap(), None);
+        user_reg_delete(&key.0, "v").unwrap(); // deleting a missing value is fine
+    }
 
     #[test]
     fn a_thread_enters_background_mode_once() {

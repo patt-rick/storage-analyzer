@@ -287,7 +287,9 @@ pub async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, S
 pub async fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -> Result<(), String> {
     blocking(state.inner().clone(), move |st| {
         let settings = settings.cleaned()?;
-        st.store.save_settings(&settings).map_err(|e| e.to_string())
+        st.store.save_settings(&settings).map_err(|e| e.to_string())?;
+        crate::autostart::apply(settings.autostart)
+            .map_err(|e| format!("Settings saved, but starting with Windows couldn't be changed: {e}"))
     })
     .await
 }
