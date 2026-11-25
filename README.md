@@ -50,6 +50,24 @@ cache's size is its `_cacache` folder, the part `npm cache clean` empties (it
 leaves `_npx` and the logs), or the whole folder when npm isn't installed and
 Sweep deletes it. Caches are cleaned one at a time, after project folders.
 
+## Docker
+
+When Docker Desktop is running, the Clean tab also lists what Docker can give
+back, read with Docker's own `docker system df`:
+
+- **Dangling images** (no tag, no container) and the **build cache** (the part
+  no image shares, which `docker builder prune` frees) start ticked.
+- **Unused tagged images** (one row; the confirm dialog lists the tags) and each
+  **stopped container** never start ticked: a locally built image may not be
+  pulled again, and a container's files may hold data.
+
+Sweep removes them with `docker` itself, one at a time: stopped containers
+first, then images by the exact ids the dialog listed (an image whose tags
+changed since the scan is left alone), then the build cache. It never touches
+volumes, and it only works with a Docker engine on this machine (a remote
+context is skipped). Docker Desktop's disk file only shrinks after it is
+compacted.
+
 ## Tray and reminders
 
 Sweep lives in the tray. Closing the window closes only the window: scans and
