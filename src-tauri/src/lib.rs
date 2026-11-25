@@ -11,6 +11,7 @@ mod model;
 mod platform;
 mod proc;
 mod queries;
+mod reminder;
 mod rules;
 mod running;
 mod safety;

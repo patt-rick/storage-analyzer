@@ -133,6 +133,18 @@ impl Store {
         save_json(&self.file("last-scan.json"), r)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
+    /// The daily-scan and reminder record (`schedule.json`). Missing or
+    /// corrupt (backed up) -> defaults; unreadable -> `Err`.
+    pub fn load_schedule(&self) -> io::Result<crate::reminder::ScheduleState> {
+        Ok(load_json(&self.file("schedule.json"))?.unwrap_or_default())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
+    pub fn save_schedule(&self, s: &crate::reminder::ScheduleState) -> io::Result<()> {
+        save_json(&self.file("schedule.json"), s)
+    }
+
     pub fn append_history(&self, entries: &[HistoryEntry]) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let mut f = OpenOptions::new()
@@ -158,11 +170,11 @@ fn backup_path(path: &Path) -> PathBuf {
 /// `Err`, file untouched. Unusable content (invalid UTF-8, bad JSON) -> the
 /// original is preserved as `.bak` and `Ok(None)` returned, so a later save of
 /// defaults cannot destroy it.
-/// `<settings.json|last-scan.json>.<digits>.<digits>.tmp`, exactly what
-/// `save_json` writes for the store's own files.
+/// `<settings.json|last-scan.json|schedule.json>.<digits>.<digits>.tmp`,
+/// exactly what `save_json` writes for the store's own files.
 fn is_our_temp_name(name: &str) -> bool {
     let Some(rest) = name.strip_suffix(".tmp") else { return false };
-    ["settings.json.", "last-scan.json."].iter().any(|base| {
+    ["settings.json.", "last-scan.json.", "schedule.json."].iter().any(|base| {
         rest.strip_prefix(base).is_some_and(|tail| {
             let mut parts = tail.split('.');
             let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
@@ -258,6 +270,32 @@ fn save_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_round_trips_and_defaults_when_missing() {
+        use crate::reminder::ScheduleState;
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().join("Sweep"));
+        assert_eq!(s.load_schedule().unwrap(), ScheduleState::default());
+        let v = ScheduleState { last_scan_at: Some(5), paused_until: Some(9), ..ScheduleState::default() };
+        s.save_schedule(&v).unwrap();
+        assert_eq!(s.load_schedule().unwrap(), v);
+    }
+
+    #[test]
+    fn corrupt_schedule_is_backed_up_and_defaults_used() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        fs::write(t.path().join("schedule.json"), "{oops").unwrap();
+        assert_eq!(s.load_schedule().unwrap(), crate::reminder::ScheduleState::default());
+        assert!(t.path().join("schedule.json.bak").exists());
+    }
+
+    #[test]
+    fn schedule_temp_files_count_as_ours() {
+        assert!(is_our_temp_name("schedule.json.12.3.tmp"));
+        assert!(!is_our_temp_name("schedule.json.x.3.tmp"));
+    }
 
     #[test]
     fn autostart_is_on_and_reminders_start_at_20_gb_by_default() {
