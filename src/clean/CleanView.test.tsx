@@ -433,3 +433,12 @@ test("Recycle Bin mode is sent with the clean the user confirmed", async () => {
   await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
   expect(h.api.clean.mock.calls[0][3]).toBe(true);
 });
+
+test("part of an item in the bin is never counted as freed", () => {
+  const results: CleanItemResult[] = [
+    { id: "a", outcome: { status: "partlyRecycled", bytes: 1000, reason: "settings file stayed" } },
+  ];
+  expect(cleanSummary(results, false)).toBe(
+    `Moved ${humanSize(1000)} from 1 folder to the Recycle Bin (the space comes back when the bin is emptied); 1 partly moved.`,
+  );
+});

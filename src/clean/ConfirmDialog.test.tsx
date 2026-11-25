@@ -295,7 +295,8 @@ test("Recycle Bin mode says the items can be restored and what can't go there", 
     />,
   );
   const dialog = screen.getByRole("dialog");
-  expect(dialog.textContent).toContain("will be moved to the Recycle Bin. They can be restored from there.");
+  expect(dialog.textContent).toContain("will be moved to the Recycle Bin, where they can be restored.");
+  expect(dialog.textContent).toContain("rename them back");
   expect(dialog.textContent).toContain("A tool's clean can't go to the Recycle Bin");
   expect(screen.getByRole("button", { name: "Move to Recycle Bin" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();

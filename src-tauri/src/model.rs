@@ -157,6 +157,8 @@ pub enum CleanOutcome {
     /// Moved to the Recycle Bin (Recycle Bin mode): restorable, and no disk
     /// space is freed until the bin is emptied.
     Recycled { bytes: u64 },
+    /// Part went to the Recycle Bin (`bytes`), the rest stayed (`reason`).
+    PartlyRecycled { bytes: u64, reason: String },
     Failed { reason: String },
     Skipped { reason: String },
     /// `note`: what the size doesn't tell (a pnpm prune frees less).

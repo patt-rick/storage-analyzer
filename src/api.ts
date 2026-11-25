@@ -64,6 +64,7 @@ export type CleanOutcome =
   | { status: "freed"; bytes: number }
   /** Moved to the Recycle Bin: restorable; no space freed until it is emptied. */
   | { status: "recycled"; bytes: number }
+  | { status: "partlyRecycled"; bytes: number; reason: string }
   | { status: "partial"; freed: number; reason: string }
   | { status: "failed"; reason: string }
   | { status: "skipped"; reason: string }

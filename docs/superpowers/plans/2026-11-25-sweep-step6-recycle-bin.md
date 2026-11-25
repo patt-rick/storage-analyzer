@@ -76,3 +76,28 @@
   - Run the ignored end-to-end test once (`cargo test -j 2 -- --ignored recycle_end_to_end`). Then check that the folder is in the Recycle Bin, and remove that entry.
   - Opus review of the finished work, folded in.
   - Update the progress memory.
+
+## Opus plan review (2026-11-25) and how it was folded in
+
+- **Critical: "Recycled" must come from Windows, not from "the path is gone".** The sink records every `PostDeleteItem`. Recycled requires at least one, each succeeded with a non-null new item in the bin, and no abort from the sink or the shell. Gone without that confirmation is Failed ("Removed, but Windows didn't confirm it is in the Recycle Bin").
+- **High: caches and Android keep move-aside.** The folder is renamed aside first, then the moved copy is recycled, so a tool's path is never left half-recycled. This supersedes Decision 2. A partial recycle is reported.
+- **High: the Android `.ini` is recycled too.** Leftovers are reported.
+- **Medium/low:**
+  - Flags: `FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NO_UI | FOFX_EARLYFAILURE`, never `FOF_WANTNUKEWARNING`.
+  - The COM sink is tested through its interface: `PreDeleteItem(0)` gives `E_ABORT`, `128` is allowed, and a `PostDeleteItem` without a new item is unconfirmed.
+  - Tests use a `cfg(test)` fake bin, so they never reach the real one.
+  - README and settings text say that a full bin makes Windows drop its oldest items.
+  - The `windows-core` dependency is needed by `#[implement]`.
+
+## Opus review of the finished work (2026-11-25) and how it was folded in
+
+No path deletes permanently in Recycle Bin mode (every hand-delete call site checked). Taken:
+- **High: a refused cache or emulator was left renamed aside.** That broke the tool's cache or the emulator, while the message said "nothing was deleted". Now a moved-aside copy the bin refused, still whole, is renamed back to its place. The Android `.ini` is removed only when the folder really went. Tested.
+- **Medium: space in the bin was reported as freed.** There is a new outcome, `PartlyRecycled { bytes, reason }`, counted under "moved to the Recycle Bin", never as freed. It is used for a partial recycle and for an emulator whose `.ini` couldn't be moved.
+- **Medium: the dialog promised a plain restore.** It now says caches and Android items come back under a `…sweep-deleting-…` name to rename back. The README says the same.
+- **Low:**
+  - The path goes to the shell losslessly (`encode_wide`).
+  - The tool-fallback sentence says "moved to the Recycle Bin" in this mode.
+- **Not taken (low):** a real-bin test of a refused item (it needs a drive without a bin). The sink's refusal is tested at the COM interface instead.
+
+**Live check:** the ignored end-to-end test ran once against the real Recycle Bin. Windows confirmed the item (`PostDeleteItem` gave its new item), and a junction's target inside it was untouched. The test entry was then removed from the bin.

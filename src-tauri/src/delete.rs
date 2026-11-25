@@ -131,11 +131,27 @@ pub fn moved_aside(path: &Path, before: u64, mode: Mode) -> CleanOutcome {
     };
     let done = match mode {
         Mode::Permanent => delete_counted(&aside, before),
-        Mode::Recycle => recycle(&aside, before),
+        Mode::Recycle => match recycle(&aside, before) {
+            // The bin refused it and nothing moved: back to its place, so the
+            // tool keeps its cache (an emulator keeps its folder).
+            CleanOutcome::Failed { reason } if untouched(&aside, before) => {
+                return match rename_no_replace(&aside, path) {
+                    Ok(()) => CleanOutcome::Failed { reason },
+                    Err(e) => CleanOutcome::Failed {
+                        reason: format!("{reason}; couldn't move it back ({e}), it is now at {}", aside.display()),
+                    },
+                };
+            }
+            other => other,
+        },
     };
     match done {
         CleanOutcome::Partial { freed, reason } => CleanOutcome::Partial {
             freed,
+            reason: format!("{reason}; the rest is in {}", aside.display()),
+        },
+        CleanOutcome::PartlyRecycled { bytes, reason } => CleanOutcome::PartlyRecycled {
+            bytes,
             reason: format!("{reason}; the rest is in {}", aside.display()),
         },
         CleanOutcome::Failed { reason } => CleanOutcome::Failed {
@@ -143,6 +159,11 @@ pub fn moved_aside(path: &Path, before: u64, mode: Mode) -> CleanOutcome {
         },
         done => done,
     }
+}
+
+/// Is the moved-aside copy all still there (nothing went anywhere)?
+fn untouched(aside: &Path, before: u64) -> bool {
+    size::measure_alone(aside).is_some_and(|m| m.bytes >= before)
 }
 
 /// Move `path` aside in one rename and check what moved; `Err` is the
@@ -208,8 +229,8 @@ pub fn recycle_outcome(r: &ShellReport, left: Option<u64>, before: u64) -> Clean
     match left {
         None if r.confirmed => CleanOutcome::Recycled { bytes: before },
         None => CleanOutcome::Failed { reason: "Removed, but Windows didn't confirm it is in the Recycle Bin".into() },
-        Some(left) if left < before && r.confirmed => CleanOutcome::Partial {
-            freed: before - left,
+        Some(left) if left < before && r.confirmed => CleanOutcome::PartlyRecycled {
+            bytes: before - left,
             reason: format!("{}; only part of it went to the Recycle Bin", why()),
         },
         Some(left) if left < before => CleanOutcome::Failed {
@@ -376,7 +397,9 @@ pub mod shell {
     }
 
     fn operate(path: &Path) -> windows::core::Result<ShellReport> {
-        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        use std::os::windows::ffi::OsStrExt;
+        // Lossless: a name NTFS allows but Unicode doesn't stays itself.
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let sink = windows::core::ComObject::new(Sink::default());
         let callback: IFileOperationProgressSink = sink.to_interface();
         unsafe {
@@ -670,7 +693,7 @@ mod tests {
         // The bin can't take it (spec: too-large item aborted and reported failed).
         assert_eq!(recycle_outcome(&aborted, Some(10), 10), CleanOutcome::Failed { reason: TOO_BIG.into() });
         assert_eq!(recycle_outcome(&failed, Some(10), 10), CleanOutcome::Failed { reason: "In use".into() });
-        assert!(matches!(recycle_outcome(&ok, Some(4), 10), CleanOutcome::Partial { freed: 6, .. }));
+        assert!(matches!(recycle_outcome(&ok, Some(4), 10), CleanOutcome::PartlyRecycled { bytes: 6, .. }));
         assert!(matches!(recycle_outcome(&failed, Some(4), 10), CleanOutcome::Failed { reason } if reason.contains("didn't confirm")));
         assert!(matches!(recycle_outcome(&ok, Some(10), 10), CleanOutcome::Failed { .. }), "still there");
     }
@@ -705,10 +728,9 @@ mod tests {
         assert_eq!(moved_aside(&root.join("cache"), 100, Mode::Recycle), CleanOutcome::Recycled { bytes: 100 });
         assert!(!root.join("cache").exists());
         write(&root.join("big/TOO_BIG_FOR_BIN"), 100);
-        match moved_aside(&root.join("big"), 100, Mode::Recycle) {
-            CleanOutcome::Failed { reason } => assert!(reason.contains("sweep-deleting"), "{reason}"),
-            other => panic!("{other:?}"),
-        }
-        assert!(!root.join("big").exists(), "moved aside, never half-done at its path");
+        assert_eq!(moved_aside(&root.join("big"), 100, Mode::Recycle), CleanOutcome::Failed { reason: TOO_BIG.into() });
+        assert!(root.join("big/TOO_BIG_FOR_BIN").exists(), "refused by the bin: back in its place, whole");
+        let names: Vec<_> = fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(!names.iter().any(|n| n.contains("sweep-deleting")), "{names:?}");
     }
 }

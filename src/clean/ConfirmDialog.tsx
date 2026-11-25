@@ -65,13 +65,17 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
           {dryRun
             ? "will be checked; nothing will be deleted."
             : recycle
-              ? `will be moved to the Recycle Bin. ${n === 1 ? "It" : "They"} can be restored from there.`
+              ? `will be moved to the Recycle Bin, where ${n === 1 ? "it" : "they"} can be restored.${
+                  items.some((c) => c.kind === "cache" || c.kind === "android")
+                    ? " Caches and Android items are renamed first (…sweep-deleting-…): after a restore, rename them back."
+                    : ""
+                }`
               : `will be permanently deleted. ${n === 1 ? "It" : "They"} can be rebuilt, but not restored.`}
         </p>
         {hasTool && (
           <p id={toolId}>
             Caches are cleaned with their own tool (npm, pnpm, yarn, pip, dotnet). If the tool isn't installed, the
-            folder is deleted instead (never the pnpm store).
+            folder is {recycle ? "moved to the Recycle Bin" : "deleted"} instead (never the pnpm store).
             {recycle && " A tool's clean can't go to the Recycle Bin: it is for good."}
           </p>
         )}

@@ -26,15 +26,23 @@ export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolea
   const folders = (n: number) => `${n} ${noun(items, n)}`;
   const count = (...st: string[]) => results.filter((r) => st.includes(r.outcome.status)).length;
   const dryRun =
-    count("dryRun") > 0 ? true : count("freed", "partial", "failed", "recycled") > 0 ? false : confirmedDryRun;
+    count("dryRun") > 0
+      ? true
+      : count("freed", "partial", "failed", "recycled", "partlyRecycled") > 0
+        ? false
+        : confirmedDryRun;
   const bytes = humanSize(results.reduce((s, r) => s + freedOf(r), 0));
   const done = count("freed", "dryRun");
   const partial = count("partial");
   const failed = count("failed");
   const skipped = count("skipped");
-  const recycled = count("recycled");
+  const recycled = count("recycled", "partlyRecycled");
+  const partlyRecycled = count("partlyRecycled");
   const recycledBytes = humanSize(
-    results.reduce((s, r) => s + (r.outcome.status === "recycled" ? r.outcome.bytes : 0), 0),
+    results.reduce(
+      (s, r) => s + (r.outcome.status === "recycled" || r.outcome.status === "partlyRecycled" ? r.outcome.bytes : 0),
+      0,
+    ),
   );
   // Recycled items free no space until the bin is emptied: said apart.
   const toBin = recycled ? `moved ${recycledBytes} from ${folders(recycled)} to the Recycle Bin` : "";
@@ -49,6 +57,7 @@ export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolea
         : "Nothing was freed";
   const tail = [
     partial && `${partial} partly freed`,
+    partlyRecycled && `${partlyRecycled} partly moved`,
     failed && `${failed} failed`,
     skipped && `${skipped} skipped`,
   ].filter(Boolean);

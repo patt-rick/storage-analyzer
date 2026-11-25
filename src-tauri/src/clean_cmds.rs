@@ -614,7 +614,7 @@ pub async fn clean(
                         CleanOutcome::Freed { .. } | CleanOutcome::Recycled { .. } => {
                             scan.candidates.retain(|c| c.id != r.id)
                         }
-                        CleanOutcome::Partial { freed, .. } => {
+                        CleanOutcome::Partial { freed, .. } | CleanOutcome::PartlyRecycled { bytes: freed, .. } => {
                             if let Some(c) = scan.candidates.iter_mut().find(|c| c.id == r.id) {
                                 c.size = c.size.map(|s| s.saturating_sub(*freed));
                             }

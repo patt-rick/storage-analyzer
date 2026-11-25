@@ -111,7 +111,7 @@ missing, Android emulators, images and build-tools) to the Recycle Bin, where
 it can be restored. Caches and Android folders are first renamed aside
 (`…sweep-deleting-…`), so a restore brings them back under that name: rename it
 back. An item the Recycle Bin can't take (too big, or a drive without one) is
-never deleted permanently instead: it is reported as failed. Caches cleaned by
+never deleted permanently instead: it is put back where it was and reported as failed. Caches cleaned by
 their own tool (npm, pnpm, Yarn, pip, dotnet) and Docker items can't go to the
 Recycle Bin. Space comes back only when the bin is emptied, and when the bin is
 full Windows drops its oldest items to make room.

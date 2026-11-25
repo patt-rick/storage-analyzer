@@ -652,7 +652,15 @@ impl AndroidSource {
         // An emulator's `.ini` goes once its folder has left its place (a
         // partial delete moved it aside too), if the `.ini` still names it.
         let gone = fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        if !gone || place.is_none() {
+        // Only when the folder really went (not refused and put back aside).
+        let went = matches!(
+            outcome,
+            CleanOutcome::Freed { .. }
+                | CleanOutcome::Partial { .. }
+                | CleanOutcome::Recycled { .. }
+                | CleanOutcome::PartlyRecycled { .. }
+        );
+        if !gone || !went || place.is_none() {
             return outcome;
         }
         let mut left = Vec::new();
@@ -673,13 +681,16 @@ impl AndroidSource {
         }
         match (outcome, left.is_empty()) {
             (o, true) => o,
-            (
-                CleanOutcome::Freed { bytes } | CleanOutcome::Recycled { bytes } | CleanOutcome::Partial { freed: bytes, .. },
-                false,
-            ) => CleanOutcome::Partial {
+            (CleanOutcome::Freed { bytes } | CleanOutcome::Partial { freed: bytes, .. }, false) => CleanOutcome::Partial {
                 freed: bytes,
                 reason: format!("The emulator's settings file couldn't be removed: {}", left.join(", ")),
             },
+            (CleanOutcome::Recycled { bytes } | CleanOutcome::PartlyRecycled { bytes, .. }, false) => {
+                CleanOutcome::PartlyRecycled {
+                    bytes,
+                    reason: format!("The emulator's settings file couldn't be moved: {}", left.join(", ")),
+                }
+            }
             (o, false) => o,
         }
     }
@@ -1313,5 +1324,18 @@ mod tests {
         assert!(matches!(src.clean(&c, false), CleanOutcome::Recycled { .. }));
         assert!(!f.exists() && !avd_dir(&root).join("a.ini").exists());
         assert_eq!(fs::read_dir(root.join("fake-recycle-bin")).unwrap().count(), 2, "folder and .ini");
+    }
+
+    #[test]
+    fn an_avd_the_bin_refuses_stays_whole_with_its_ini() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("fake-recycle-bin")).unwrap();
+        let f = avd(&root, "a", "a", "x");
+        write(&f.join("TOO_BIG_FOR_BIN"), 1);
+        let src = source(&root).with_mode(delete::Mode::Recycle);
+        let c = scanned(&src, "android:avd:a");
+        assert_eq!(src.clean(&c, false), CleanOutcome::Failed { reason: delete::TOO_BIG.into() });
+        assert!(f.join("config.ini").exists(), "back in its place");
+        assert!(avd_dir(&root).join("a.ini").exists(), "its .ini kept");
     }
 }
