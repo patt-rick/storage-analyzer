@@ -141,3 +141,23 @@ The review found 2 critical, 4 high and 4 medium problems, all in the AVD and sy
 - **Low: `ANDROID_HOME` and `ANDROID_SDK_ROOT` both set and different:** no SDK rows (current tools refuse this too).
 - **Taken from "fine" notes:** a refused row gets an empty `canonical`, as for caches.
 - **Not taken:** reporting a moved-aside leftover's path in Partial (`delete_moved_aside` already reports its own outcome, as for caches).
+
+## Opus review of the finished work (2026-11-25) and how it was folded in
+
+No critical finding. Deletes can only hit the shown folder and its own `.ini` files. Taken:
+- **High: the unused-image rule compared paths as strings.** An image named another way (8.3 name, junction, other case, `.`/`..`, a leading `\`) looked unused. Now:
+  - Images in use and image folders are compared by canonical path.
+  - A path in use that can't be resolved makes the rule unsure (no image rows). One that doesn't exist can't be an image folder.
+  - Sysdir values with `.`, `..`, or a root but no drive make the rule unsure.
+  - Tested with an 8.3 absolute sysdir and an upper-case, forward-slash relative one.
+- **Medium:**
+  - `ANDROID_EMULATOR_HOME` set: no image rows.
+  - Two emulators with one name (an orphan folder plus a renamed AVD): both refused.
+  - `.ini` targets are matched by canonical path too, so "Several emulators point at this folder" can't be dodged by writing the path another way.
+- **Low:**
+  - A relative `path=` makes the rule unsure.
+  - The `.ini` is removed once its folder has left its place, after a partial delete too, matched by the folder's canonical parent and name.
+  - Added a test for an AVD and its image cleaned together.
+- **Not taken (low):** `find()` runs again for each item cleaned. It only costs speed, and keeps the re-checks identical to the scan.
+
+**Live check:** a background scan on the owner's machine gave exactly one Android row: `android:build-tools:35.0.0`, eligible, unticked, 145 MB. Docker showed "Docker not running".

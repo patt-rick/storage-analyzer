@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -38,6 +39,7 @@ pub struct AndroidEnv {
     pub user_home: Option<PathBuf>,
     pub prefs_root: Option<PathBuf>,
     pub sdk_home: Option<PathBuf>,
+    pub emulator_home: Option<PathBuf>,
     pub android_home: Option<PathBuf>,
     pub sdk_root: Option<PathBuf>,
     pub user_profile: Option<PathBuf>,
@@ -52,6 +54,7 @@ impl AndroidEnv {
             user_home: v("ANDROID_USER_HOME"),
             prefs_root: v("ANDROID_PREFS_ROOT"),
             sdk_home: v("ANDROID_SDK_HOME"),
+            emulator_home: v("ANDROID_EMULATOR_HOME"),
             android_home: v("ANDROID_HOME"),
             sdk_root: v("ANDROID_SDK_ROOT"),
             user_profile: v("USERPROFILE"),
@@ -94,7 +97,7 @@ impl AndroidEnv {
     /// The tools may keep AVDs somewhere else too: then no system image can
     /// be called unused.
     fn other_avd_homes(&self) -> bool {
-        self.prefs_root.is_some() || self.sdk_home.is_some()
+        self.prefs_root.is_some() || self.sdk_home.is_some() || self.emulator_home.is_some()
     }
 }
 
@@ -177,29 +180,62 @@ pub fn ini_values(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// A path as a comparable key: `/` as `\`, no trailing `\`, ASCII lowercase.
-fn path_key(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('/', "\\");
-    s.trim_end_matches('\\').to_ascii_lowercase()
+/// A path's canonical form, as a key: the same folder however it is written
+/// (case, 8.3 names, junctions, `\\?\`). `Ok(None)`: nothing is there.
+/// `Err`: can't tell.
+fn canon_key(p: &Path) -> Result<Option<String>, ()> {
+    match fs::canonicalize(p) {
+        Ok(c) => Ok(Some(c.to_string_lossy().to_lowercase())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
-/// The system images an emulator's `config.ini` uses, as path keys. `None`
-/// when that can't be told for sure.
-pub fn images_used(cfg: &HashMap<String, String>, sdk: &Path) -> Option<Vec<String>> {
-    let resolve = |s: &str| {
-        let s = s.replace('/', "\\");
-        let p = Path::new(s.trim_end_matches('\\'));
-        path_key(&if p.is_absolute() { p.to_path_buf() } else { sdk.join(p) })
-    };
-    let mut used: Vec<String> =
-        ["image.sysdir.1", "image.sysdir.2"].iter().filter_map(|k| cfg.get(*k)).filter(|v| !v.is_empty()).map(|v| resolve(v)).collect();
+/// The key of where `p` is, whether or not anything is there now: its
+/// folder's canonical form plus its own name. `None`: can't tell.
+fn place_key(p: &Path) -> Option<String> {
+    let parent = fs::canonicalize(p.parent()?).ok()?;
+    Some(parent.join(p.file_name()?).to_string_lossy().to_lowercase())
+}
+
+/// A sysdir value as written in `config.ini`: relative to the SDK, or
+/// absolute. `None` for anything that could climb or jump (`.`, `..`, a
+/// root without a drive).
+fn resolve_sysdir(value: &str, sdk: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let v = value.replace('/', "\\");
+    let p = Path::new(v.trim_end_matches('\\'));
+    // By segment: `components()` drops a `.` in the middle of a path.
+    let odd = v.split('\\').any(|seg| seg == "." || seg == "..")
+        || p.components().any(|c| matches!(c, Component::CurDir | Component::ParentDir));
+    if odd || p.as_os_str().is_empty() {
+        return None;
+    }
+    if p.is_absolute() {
+        return Some(p.to_path_buf());
+    }
+    if p.has_root() || p.components().any(|c| matches!(c, Component::Prefix(_))) {
+        return None;
+    }
+    Some(sdk.join(p))
+}
+
+/// The system images an emulator's `config.ini` uses. `None` when that
+/// can't be told for sure.
+pub fn images_used(cfg: &HashMap<String, String>, sdk: &Path) -> Option<Vec<PathBuf>> {
+    let mut used = Vec::new();
+    for k in ["image.sysdir.1", "image.sysdir.2"] {
+        if let Some(v) = cfg.get(k).filter(|v| !v.is_empty()) {
+            used.push(resolve_sysdir(v, sdk)?);
+        }
+    }
     if used.is_empty() {
         // The emulator derives it from these; anything odd: can't tell.
         let (t, tag, abi) = (cfg.get("target")?, cfg.get("tag.id")?, cfg.get("abi.type")?);
         if ![t, tag, abi].iter().all(|s| plain_name(s)) {
             return None;
         }
-        used.push(path_key(&sdk.join("system-images").join(t).join(tag).join(abi)));
+        used.push(sdk.join("system-images").join(t).join(tag).join(abi));
     }
     Some(used)
 }
@@ -269,7 +305,9 @@ struct AvdScan {
 fn ini_target(ini: &Path, avd_dir: &Path) -> Option<PathBuf> {
     let v = ini_values(&fs::read_to_string(ini).ok()?);
     if let Some(p) = v.get("path").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p.replace('/', "\\")));
+        // A relative `path=` would be read against Sweep's own folder.
+        let p = PathBuf::from(p.replace('/', "\\"));
+        return p.is_absolute().then_some(p);
     }
     let rel = v.get("path.rel").filter(|p| !p.is_empty())?;
     Some(avd_dir.parent()?.join(rel.replace('/', "\\")))
@@ -298,30 +336,42 @@ fn scan_avds(avd_dir: &Path, sdk: Option<&Path>) -> AvdScan {
         }
     }
     let mut used: Vec<String> = Vec::new();
+    // Every image an emulator names, by canonical path. One that isn't on
+    // disk can't be any image folder; one Sweep can't resolve makes it unsure.
     let mut config_read = |folder: &Path| -> bool {
         let Some(sdk) = sdk else { return false };
-        match fs::read_to_string(folder.join("config.ini")).ok().map(|t| images_used(&ini_values(&t), sdk)) {
-            Some(Some(u)) => {
-                used.extend(u);
-                true
+        let Some(paths) = fs::read_to_string(folder.join("config.ini")).ok().and_then(|t| images_used(&ini_values(&t), sdk)) else {
+            return false;
+        };
+        for p in paths {
+            match canon_key(&p) {
+                Ok(Some(k)) => used.push(k),
+                Ok(None) => {}
+                Err(()) => return false,
             }
-            _ => false,
         }
+        true
     };
     // Every emulator, wherever its folder is, counts for the images in use.
     let mut pointed: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for ini in &inis {
-        match ini_target(ini, avd_dir) {
-            Some(target) if is_plain_file(ini) => {
-                sure &= config_read(&target);
-                pointed.entry(path_key(&target)).or_default().push(ini.clone());
+        let target = ini_target(ini, avd_dir).filter(|_| is_plain_file(ini));
+        match target.as_deref().map(|t| (t, canon_key(t))) {
+            Some((t, Ok(Some(k)))) => {
+                sure &= config_read(t);
+                pointed.entry(k).or_default().push(ini.clone());
             }
+            // Unreadable, or its folder is gone: unsure.
             _ => sure = false,
         }
     }
     let mut rows = Vec::new();
     for folder in folders {
-        let inis = pointed.remove(&path_key(&folder)).unwrap_or_default();
+        let Ok(Some(key)) = canon_key(&folder) else {
+            sure = false;
+            continue;
+        };
+        let inis = pointed.remove(&key).unwrap_or_default();
         if inis.is_empty() {
             sure &= config_read(&folder);
         }
@@ -405,6 +455,7 @@ impl AndroidSource {
 
         if let Some(avd_dir) = self.env.avd_dir() {
             let scan = scan_avds(&avd_dir, sdk.as_deref());
+            let same_name = |name: &str| scan.rows.iter().filter(|r| r.name.eq_ignore_ascii_case(name)).count() > 1;
             for row in &scan.rows {
                 let assessed = self.assess(&row.folder).and_then(|()| {
                     if let Some(r) = emulator {
@@ -412,6 +463,9 @@ impl AndroidSource {
                     }
                     if row.inis.len() > 1 {
                         return Err("Several emulators point at this folder".into());
+                    }
+                    if same_name(&row.name) {
+                        return Err("Two emulators have this name".into());
                     }
                     if !plain_name(&row.name) {
                         return Err("Sweep can't tell which emulator this is".into());
@@ -432,8 +486,11 @@ impl AndroidSource {
             }
             if let (Some(sdk), Some(used), false) = (&sdk, &scan.used, self.env.other_avd_homes()) {
                 for (rel, path) in system_images(sdk) {
-                    if used.contains(&path_key(&path)) {
-                        continue;
+                    // Offered only if Sweep can tell, by canonical path, that
+                    // no emulator names it.
+                    match canon_key(&path) {
+                        Ok(Some(k)) if !used.contains(&k) => {}
+                        _ => continue,
                     }
                     let assessed = self.assess(&path).and_then(|()| emulator.map_or(Ok(()), |r| Err(r.into())));
                     out.push(Found {
@@ -583,26 +640,31 @@ impl AndroidSource {
         if dry_run {
             return CleanOutcome::DryRun { bytes: m.bytes, note: None };
         }
+        // Where the folder is, as a key that still works once it's gone.
+        let place = place_key(path);
         let outcome = delete::delete_moved_aside(path, m.bytes);
-        // An emulator's `.ini` goes with its folder, if the folder went and
-        // the `.ini` still names it.
-        let freed = match &outcome {
-            CleanOutcome::Freed { bytes } => *bytes,
-            _ => return outcome,
-        };
+        // An emulator's `.ini` goes once its folder has left its place (a
+        // partial delete moved it aside too), if the `.ini` still names it.
+        let gone = fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        if !gone || place.is_none() {
+            return outcome;
+        }
         let mut left = Vec::new();
         for ini in &f.inis {
             let still_ours = self.env.avd_dir().is_some_and(|dir| {
-                ini_target(ini, &dir).is_some_and(|t| path_key(&t) == path_key(path)) && is_plain_file(ini)
+                is_plain_file(ini) && ini_target(ini, &dir).and_then(|t| place_key(&t)) == place
             });
             if still_ours && fs::remove_file(ini).is_err() {
                 left.push(ini.display().to_string());
             }
         }
-        if left.is_empty() {
-            outcome
-        } else {
-            CleanOutcome::Partial { freed, reason: format!("The emulator's settings file couldn't be removed: {}", left.join(", ")) }
+        match (outcome, left.is_empty()) {
+            (o, true) => o,
+            (CleanOutcome::Freed { bytes } | CleanOutcome::Partial { freed: bytes, .. }, false) => CleanOutcome::Partial {
+                freed: bytes,
+                reason: format!("The emulator's settings file couldn't be removed: {}", left.join(", ")),
+            },
+            (o, false) => o,
         }
     }
 }
@@ -720,22 +782,25 @@ mod tests {
     fn images_in_use_are_read_from_config() {
         let sdk = Path::new(r"C:\Sdk");
         let cfg = |t: &str| ini_values(t);
-        let key = |s: &str| path_key(Path::new(s));
+        let p = |s: &str| PathBuf::from(s);
         assert_eq!(
             images_used(&cfg("image.sysdir.1=system-images\\android-34\\google_apis\\x86_64\\\n"), sdk),
-            Some(vec![key(r"C:\Sdk\system-images\android-34\google_apis\x86_64")])
+            Some(vec![p(r"C:\Sdk\system-images\android-34\google_apis\x86_64")])
         );
         assert_eq!(
             images_used(&cfg("image.sysdir.1 = system-images/android-34/default/x86_64/\r\nimage.sysdir.2=D:\\other\\img\n"), sdk),
-            Some(vec![key(r"C:\Sdk\system-images\android-34\default\x86_64"), key(r"D:\other\img")])
+            Some(vec![p(r"C:\Sdk\system-images\android-34\default\x86_64"), p(r"D:\other\img")])
         );
         assert_eq!(
             images_used(&cfg("target=android-30\ntag.id=google_apis\nabi.type=x86\n"), sdk),
-            Some(vec![key(r"C:\Sdk\system-images\android-30\google_apis\x86")]),
+            Some(vec![p(r"C:\Sdk\system-images\android-30\google_apis\x86")]),
             "derived when no sysdir is written"
         );
         assert_eq!(images_used(&cfg("hw.ramSize=2048\n"), sdk), None, "can't tell: unsure");
         assert_eq!(images_used(&cfg("target=Google Inc.:Google APIs:30\ntag.id=x\nabi.type=y\n"), sdk), None);
+        for odd in [r"system-images\.\a\b\c", r"..\Sdk\system-images\a\b\c", r"\system-images\a\b\c", r"C:system-images\a"] {
+            assert_eq!(images_used(&cfg(&format!("image.sysdir.1={odd}\n")), sdk), None, "{odd}");
+        }
     }
 
     #[test]
@@ -1140,5 +1205,85 @@ mod tests {
         refused.eligible = false;
         assert!(matches!(src.clean(&refused, false), CleanOutcome::Skipped { .. }));
         assert!(Path::new(&c.path).exists());
+    }
+
+    #[test]
+    fn an_image_named_another_way_is_still_in_use() {
+        // The AVD names its image by an 8.3 absolute path: still the same folder.
+        let (_t, root) = tmp();
+        let img = image(&root, "android-34", "google_apis", "x86_64");
+        let short = crate::testutil::short_path(&img);
+        assert_ne!(short, img, "setup: an 8.3 form exists");
+        avd(&root, "a", "a", &short.to_string_lossy());
+        let rows = detect(&source(&root));
+        assert!(!rows.iter().any(|c| c.id.starts_with(IMAGE_PREFIX)), "{:?}", ids(&rows));
+
+        // Upper case and forward slashes, relative.
+        let (_t, root) = tmp();
+        image(&root, "android-34", "google_apis", "x86_64");
+        avd(&root, "a", "a", "SYSTEM-IMAGES/ANDROID-34/GOOGLE_APIS/X86_64/");
+        assert!(!detect(&source(&root)).iter().any(|c| c.id.starts_with(IMAGE_PREFIX)));
+    }
+
+    #[test]
+    fn an_ini_naming_the_folder_another_way_still_counts() {
+        let (_t, root) = tmp();
+        let f = avd(&root, "a", "a", "x");
+        let short = crate::testutil::short_path(&f);
+        fs::write(avd_dir(&root).join("b.ini"), format!("path={}\n", short.display())).unwrap();
+        let rows = detect(&source(&root));
+        let c = rows.iter().find(|c| c.id.starts_with(AVD_PREFIX)).unwrap();
+        assert_eq!(c.reason.as_deref(), Some("Several emulators point at this folder"));
+    }
+
+    #[test]
+    fn two_emulators_with_one_name_are_both_refused() {
+        // An orphan folder "A" and an emulator renamed to "A" whose folder is B.
+        let (_t, root) = tmp();
+        let a = avd_dir(&root).join("A.avd");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("config.ini"), "image.sysdir.1=x\n").unwrap();
+        let b = avd_dir(&root).join("B.avd");
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("config.ini"), "image.sysdir.1=x\n").unwrap();
+        fs::write(avd_dir(&root).join("A.ini"), format!("path={}\n", b.display())).unwrap();
+        let rows = detect(&source(&root));
+        let avds: Vec<_> = rows.iter().filter(|c| c.id.starts_with(AVD_PREFIX)).collect();
+        assert_eq!(avds.len(), 2);
+        assert!(avds.iter().all(|c| !c.eligible && c.reason.as_deref() == Some("Two emulators have this name")));
+    }
+
+    #[test]
+    fn the_emulator_home_variable_means_no_image_rows() {
+        let (_t, root) = tmp();
+        image(&root, "android-30", "default", "x86");
+        fs::create_dir_all(avd_dir(&root)).unwrap();
+        let env = AndroidEnv { emulator_home: Some(root.join("emu")), ..env_at(&root) };
+        let src = AndroidSource::new(env, SkipSet::user_only(&[], &[]), Box::new(quiet()));
+        assert!(detect(&src).is_empty());
+    }
+
+    #[test]
+    fn a_relative_ini_path_is_unsure() {
+        let (_t, root) = tmp();
+        image(&root, "android-30", "default", "x86");
+        fs::create_dir_all(avd_dir(&root)).unwrap();
+        fs::write(avd_dir(&root).join("r.ini"), "path=r.avd\n").unwrap();
+        assert!(!detect(&source(&root)).iter().any(|c| c.id.starts_with(IMAGE_PREFIX)));
+    }
+
+    #[test]
+    fn an_avd_and_its_image_go_together() {
+        let (_t, root) = tmp();
+        let img = image(&root, "android-30", "default", "x86");
+        let f = avd(&root, "a", "a", r"system-images\android-30\default\x86");
+        let src = source(&root);
+        let c = scanned(&src, "android:avd:a");
+        assert!(!detect(&src).iter().any(|c| c.id.starts_with(IMAGE_PREFIX)), "in use before");
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Freed { .. }));
+        assert!(!f.exists());
+        let image_row = scanned(&src, "android:system-image:android-30/default/x86");
+        assert!(matches!(src.clean(&image_row, false), CleanOutcome::Freed { .. }));
+        assert!(!img.exists());
     }
 }
