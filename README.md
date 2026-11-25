@@ -102,6 +102,20 @@ week has passed. **Pause reminders** in the tray menu silences them for a day
 or until you resume. **Rescan now** in the tray menu scans at once and tells
 you the result.
 
+## Delete mode
+
+By default Sweep deletes permanently. In Settings, **Move to the Recycle Bin
+instead of deleting permanently** sends everything Sweep deletes itself
+(project folders, the Cargo and Gradle caches, a cache folder whose tool is
+missing, Android emulators, images and build-tools) to the Recycle Bin, where
+it can be restored. Caches and Android folders are first renamed aside
+(`…sweep-deleting-…`), so a restore brings them back under that name: rename it
+back. An item the Recycle Bin can't take (too big, or a drive without one) is
+never deleted permanently instead: it is reported as failed. Caches cleaned by
+their own tool (npm, pnpm, Yarn, pip, dotnet) and Docker items can't go to the
+Recycle Bin. Space comes back only when the bin is emptied, and when the bin is
+full Windows drops its oldest items to make room.
+
 ## Safety
 
 A folder is only offered when its project marker sits beside it (`package.json`,

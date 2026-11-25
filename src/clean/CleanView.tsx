@@ -25,19 +25,28 @@ function freedOf(r: CleanItemResult): number {
 export function cleanSummary(results: CleanItemResult[], confirmedDryRun: boolean, items: Candidate[] = []): string {
   const folders = (n: number) => `${n} ${noun(items, n)}`;
   const count = (...st: string[]) => results.filter((r) => st.includes(r.outcome.status)).length;
-  const dryRun = count("dryRun") > 0 ? true : count("freed", "partial", "failed") > 0 ? false : confirmedDryRun;
+  const dryRun =
+    count("dryRun") > 0 ? true : count("freed", "partial", "failed", "recycled") > 0 ? false : confirmedDryRun;
   const bytes = humanSize(results.reduce((s, r) => s + freedOf(r), 0));
   const done = count("freed", "dryRun");
   const partial = count("partial");
   const failed = count("failed");
   const skipped = count("skipped");
+  const recycled = count("recycled");
+  const recycledBytes = humanSize(
+    results.reduce((s, r) => s + (r.outcome.status === "recycled" ? r.outcome.bytes : 0), 0),
+  );
+  // Recycled items free no space until the bin is emptied: said apart.
+  const toBin = recycled ? `moved ${recycledBytes} from ${folders(recycled)} to the Recycle Bin` : "";
   const head = dryRun
     ? done + partial
       ? `Dry run: would free ${bytes} from ${folders(done + partial)}`
       : "Dry run: nothing would be freed"
     : done + partial
-      ? `Freed ${bytes} from ${folders(done + partial)}`
-      : "Nothing was freed";
+      ? `Freed ${bytes} from ${folders(done + partial)}${toBin && `; ${toBin}`}`
+      : toBin
+        ? `${toBin[0].toUpperCase()}${toBin.slice(1)} (the space comes back when the bin is emptied)`
+        : "Nothing was freed";
   const tail = [
     partial && `${partial} partly freed`,
     failed && `${failed} failed`,
@@ -57,6 +66,8 @@ interface Confirming {
   scanId: string;
   items: Candidate[];
   dryRun: boolean;
+  /** Recycle Bin mode, as the dialog said. */
+  recycle: boolean;
 }
 
 export function CleanView() {
@@ -148,7 +159,7 @@ export function CleanView() {
       return;
     }
     setSettings(s);
-    setConfirming({ scanId: scan.result.scanId, items: selected, dryRun: s.dryRun });
+    setConfirming({ scanId: scan.result.scanId, items: selected, dryRun: s.dryRun, recycle: s.recycle });
   }
 
   async function reclaim(c: Confirming) {
@@ -165,6 +176,7 @@ export function CleanView() {
         c.scanId,
         c.items.map((x) => x.id),
         c.dryRun,
+        c.recycle,
       );
       setSummary({ results, dryRun: c.dryRun, notes, items: c.items });
       await scan.reload();
@@ -215,7 +227,7 @@ export function CleanView() {
     return () => void off.then((f) => f());
   }, []);
   const problems =
-    summary?.results.filter((r) => r.outcome.status !== "freed" && r.outcome.status !== "dryRun") ?? [];
+    summary?.results.filter((r) => !["freed", "dryRun", "recycled"].includes(r.outcome.status)) ?? [];
   const dryRunNotes = summary?.results.filter((r) => r.outcome.status === "dryRun" && r.outcome.note) ?? [];
   const itemLabel = (id: string) => {
     const item = summary?.items.find((c) => c.id === id);
@@ -261,6 +273,7 @@ export function CleanView() {
           Kind
         </button>
         {settings?.dryRun && <span>Dry run is on: nothing will be deleted</span>}
+        {settings?.recycle && !settings.dryRun && <span>Recycle Bin mode: what Sweep deletes can be restored</span>}
       </div>
 
       {shownError && (
@@ -318,6 +331,7 @@ export function CleanView() {
         <ConfirmDialog
           items={confirming.items}
           dryRun={confirming.dryRun}
+          recycle={confirming.recycle}
           onConfirm={() => void reclaim(confirming)}
           onCancel={() => setConfirming(null)}
         />

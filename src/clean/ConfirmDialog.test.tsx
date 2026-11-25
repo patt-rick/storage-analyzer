@@ -283,3 +283,20 @@ test("a dry run doesn't explain how Android items go", () => {
   render(<ConfirmDialog items={[androidCand({ id: "android:build-tools:35.0.0" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.getByRole("dialog").textContent).not.toContain("Emulators are deleted");
 });
+
+test("Recycle Bin mode says the items can be restored and what can't go there", () => {
+  render(
+    <ConfirmDialog
+      items={[cand({ id: "a", size: 1000 }), cacheCand({ id: "cache:npm", size: 2000 })]}
+      dryRun={false}
+      recycle
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("will be moved to the Recycle Bin. They can be restored from there.");
+  expect(dialog.textContent).toContain("A tool's clean can't go to the Recycle Bin");
+  expect(screen.getByRole("button", { name: "Move to Recycle Bin" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();
+});

@@ -54,6 +54,7 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   dryRun: false,
   autostart: true,
   reminderGb: 20,
+  recycle: false,
   ...over,
 });
 
@@ -105,7 +106,7 @@ test("only eligible ticked ids are sent to clean", async () => {
   const dialog = await confirm();
   expect(dialog.textContent).toContain("1 folder will be permanently deleted");
   fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-  await waitFor(() => expect(h.api.clean).toHaveBeenCalledWith("s1", ["a"], false));
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalledWith("s1", ["a"], false, false));
 });
 
 test("clean gets the dry-run flag the dialog showed", async () => {
@@ -115,7 +116,7 @@ test("clean gets the dry-run flag the dialog showed", async () => {
   // Settings change after the dialog opened; the confirmed mode still wins.
   h.api.getSettings.mockResolvedValue(settings({ dryRun: false }));
   fireEvent.click(screen.getByRole("button", { name: "Run dry run" }));
-  await waitFor(() => expect(h.api.clean).toHaveBeenCalledWith("s1", ["a"], true));
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalledWith("s1", ["a"], true, false));
 });
 
 test("unreadable settings are shown to the user", async () => {
@@ -410,4 +411,25 @@ test("an Android row is a folder: its right-click menu is offered", async () => 
   const box = await screen.findByRole("checkbox", { name: "Build-tools 35.0.0" });
   fireEvent.contextMenu(box.parentElement!);
   expect(screen.getByRole("menuitem", { name: "Reveal in Explorer" })).toBeTruthy();
+});
+
+test("a clean that recycled says so and that the space comes back later", () => {
+  const r = (id: string, bytes: number): CleanItemResult => ({ id, outcome: { status: "recycled", bytes } });
+  expect(cleanSummary([r("a", 1000), r("b", 2000)], false)).toBe(
+    `Moved ${humanSize(3000)} from 2 folders to the Recycle Bin (the space comes back when the bin is emptied).`,
+  );
+  const mixed: CleanItemResult[] = [r("a", 1000), { id: "c", outcome: { status: "freed", bytes: 500 } }];
+  expect(cleanSummary(mixed, false)).toBe(
+    `Freed ${humanSize(500)} from 1 folder; moved ${humanSize(1000)} from 1 folder to the Recycle Bin.`,
+  );
+});
+
+test("Recycle Bin mode is sent with the clean the user confirmed", async () => {
+  h.api.getSettings.mockResolvedValue(settings({ recycle: true }));
+  render(<CleanView />);
+  await confirm();
+  expect(screen.getByRole("button", { name: "Move to Recycle Bin" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Move to Recycle Bin" }));
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
+  expect(h.api.clean.mock.calls[0][3]).toBe(true);
 });

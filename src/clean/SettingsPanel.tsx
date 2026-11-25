@@ -137,6 +137,11 @@ export function SettingsPanel({
           run: log what would be deleted, delete nothing
         </label>
         <label>
+          <input type="checkbox" checked={s.recycle} onChange={(e) => setS({ ...s, recycle: e.target.checked })} />{" "}
+          Move to the Recycle Bin instead of deleting permanently (tool-cleaned caches and Docker items can't go
+          there; a full bin makes Windows drop its oldest items)
+        </label>
+        <label>
           <input
             type="checkbox"
             checked={s.autostart}

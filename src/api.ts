@@ -56,10 +56,14 @@ export interface Settings {
   autostart: boolean;
   /** Remind once the pre-ticked total reaches this many GB. */
   reminderGb: number;
+  /** Move what Sweep deletes itself to the Recycle Bin instead. */
+  recycle: boolean;
 }
 
 export type CleanOutcome =
   | { status: "freed"; bytes: number }
+  /** Moved to the Recycle Bin: restorable; no space freed until it is emptied. */
+  | { status: "recycled"; bytes: number }
   | { status: "partial"; freed: number; reason: string }
   | { status: "failed"; reason: string }
   | { status: "skipped"; reason: string }
@@ -107,8 +111,8 @@ export const api = {
   scanCancel: () => invoke<void>("scan_cancel"),
   scanStatus: () => invoke<Status>("scan_status"),
   getResults: () => invoke<ScanResult | null>("get_results"),
-  clean: (scanId: string, ids: string[], dryRun: boolean) =>
-    invoke<CleanResponse>("clean", { scanId, ids, dryRun }),
+  clean: (scanId: string, ids: string[], dryRun: boolean, recycle: boolean) =>
+    invoke<CleanResponse>("clean", { scanId, ids, dryRun, recycle }),
   /** Start no further item of the running clean. */
   cleanCancel: () => invoke<void>("clean_cancel"),
   getSettings: () => invoke<Settings>("get_settings"),

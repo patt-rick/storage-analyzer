@@ -24,6 +24,7 @@ test("unreadable settings: no editable defaults, no Save, until a retry loads th
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   const save = await screen.findByRole("button", { name: "Save" });
@@ -47,6 +48,7 @@ test("Save is disabled while Sweep is busy", async () => {
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   render(<SettingsPanel onClose={vi.fn()} busy />);
   const save = (await screen.findByRole("button", { name: "Save" })) as HTMLButtonElement;
@@ -64,6 +66,7 @@ test("focus is trapped in the settings panel and the page behind is inert", asyn
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   render(
     <>
@@ -91,6 +94,7 @@ test("start with Windows and the reminder threshold are saved", async () => {
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   h.api.setSettings.mockResolvedValue(undefined);
   const onClose = vi.fn();
@@ -119,6 +123,7 @@ test.each([
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   h.api.setSettings.mockResolvedValue(undefined);
   const onClose = vi.fn();
@@ -141,6 +146,7 @@ test("a huge reminder threshold is capped", async () => {
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   h.api.setSettings.mockResolvedValue(undefined);
   const onClose = vi.fn();
@@ -161,6 +167,7 @@ test("saved but autostart unchanged: the panel closes as saved and passes the wa
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   const msg = "Settings saved, but starting with Windows couldn't be changed: Access is denied.";
   h.api.setSettings.mockRejectedValueOnce(msg);
@@ -180,6 +187,7 @@ test("a failed save keeps the panel open with the error", async () => {
     dryRun: false,
     autostart: true,
     reminderGb: 20,
+    recycle: false,
   });
   h.api.setSettings.mockRejectedValueOnce("Disk full");
   const onClose = vi.fn();
@@ -187,4 +195,26 @@ test("a failed save keeps the panel open with the error", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Save" }));
   expect(await screen.findByText("Disk full")).toBeTruthy();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+test("Recycle Bin mode is a setting, off by default", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+    recycle: false,
+  });
+  h.api.setSettings.mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  const box = (await screen.findByLabelText(/Move to the Recycle Bin/)) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  fireEvent.click(box);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ recycle: true }));
 });

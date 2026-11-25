@@ -8,6 +8,8 @@ import { useModal } from "./useModal";
 interface Props {
   items: Candidate[];
   dryRun: boolean;
+  /** Recycle Bin mode: what Sweep deletes itself goes to the bin. */
+  recycle?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -18,7 +20,7 @@ interface Props {
  */
 const deletedByHand = (c: Candidate) => c.id.startsWith("cache:cargo-") || c.id === "cache:gradle";
 
-export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
+export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCancel }: Props) {
   const headingId = useId();
   const mainId = useId();
   const toolId = useId();
@@ -62,15 +64,22 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
           {n} {noun(items)}{" "}
           {dryRun
             ? "will be checked; nothing will be deleted."
-            : `will be permanently deleted. ${n === 1 ? "It" : "They"} can be rebuilt, but not restored.`}
+            : recycle
+              ? `will be moved to the Recycle Bin. ${n === 1 ? "It" : "They"} can be restored from there.`
+              : `will be permanently deleted. ${n === 1 ? "It" : "They"} can be rebuilt, but not restored.`}
         </p>
         {hasTool && (
           <p id={toolId}>
             Caches are cleaned with their own tool (npm, pnpm, yarn, pip, dotnet). If the tool isn't installed, the
             folder is deleted instead (never the pnpm store).
+            {recycle && " A tool's clean can't go to the Recycle Bin: it is for good."}
           </p>
         )}
-        {hasByHand && <p id={handId}>Cargo and Gradle caches are deleted.</p>}
+        {hasByHand && (
+          <p id={handId}>
+            {recycle ? "Cargo and Gradle caches go to the Recycle Bin." : "Cargo and Gradle caches are deleted."}
+          </p>
+        )}
         {hasPnpm && (
           <p id={pnpmId}>
             pnpm's store is only pruned: it frees what no project uses, which may be much less than its size.
@@ -81,12 +90,15 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
             Docker items are removed with docker itself, one at a time: stopped containers first, then exactly the
             images listed here, then the build cache. A removed container can't be restored; its volumes stay.
             Docker Desktop's disk file shrinks only after it is compacted.
+            {recycle && " Docker items can't go to the Recycle Bin."}
           </p>
         )}
         {hasAndroid && (
           <p id={androidId}>
-            Emulators are deleted with their settings; system images and build-tools are deleted. Android Studio's SDK
-            Manager can install them again.
+            {recycle
+              ? "Emulators (with their settings), system images and build-tools go to the Recycle Bin."
+              : "Emulators are deleted with their settings; system images and build-tools are deleted."}{" "}
+            Android Studio's SDK Manager can install them again.
           </p>
         )}
         <ul>
@@ -137,7 +149,7 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
             Cancel
           </button>
           <button className={dryRun ? "primary" : "danger"} disabled={n === 0} onClick={onConfirm}>
-            {dryRun ? "Run dry run" : "Delete permanently"}
+            {dryRun ? "Run dry run" : recycle ? "Move to Recycle Bin" : "Delete permanently"}
           </button>
         </div>
       </div>
