@@ -122,6 +122,29 @@ enum AfterExit {
     StatusOnly,
 }
 
+thread_local! {
+    /// Set on a daily scan's worker threads (`background::pool`): programs
+    /// they start (git) run below normal priority.
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Programs this thread starts from now on run below normal priority.
+#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
+pub fn mark_background_thread() {
+    BACKGROUND.with(|b| b.set(true));
+}
+
+pub fn on_background_thread() -> bool {
+    BACKGROUND.with(|b| b.get())
+}
+
+/// No console window, ever; below normal priority from a background thread.
+#[cfg(windows)]
+fn creation_flags(background: bool) -> u32 {
+    let below = if background { crate::platform::BELOW_NORMAL_PRIORITY_CLASS } else { 0 };
+    crate::platform::CREATE_NO_WINDOW | below
+}
+
 fn command<I, S>(program: &OsStr, args: I, cwd: Option<&Path>, env: &[(&str, &str)], remove_env: &[&str]) -> Command
 where
     I: IntoIterator<Item = S>,
@@ -144,7 +167,7 @@ where
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(crate::platform::CREATE_NO_WINDOW);
+        cmd.creation_flags(creation_flags(on_background_thread()));
     }
     cmd
 }
@@ -461,6 +484,55 @@ mod tests {
     use crate::testutil::{tmp, with_env, write};
     use std::fs;
     use std::os::windows::ffi::OsStringExt;
+
+    #[cfg(windows)]
+    #[test]
+    fn creation_flags_add_below_normal_only_on_background_threads() {
+        use crate::platform::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+        assert_eq!(creation_flags(false), CREATE_NO_WINDOW);
+        assert_eq!(creation_flags(true), CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+
+    #[test]
+    fn the_background_mark_is_per_thread() {
+        let marked = std::thread::spawn(|| {
+            mark_background_thread();
+            on_background_thread()
+        })
+        .join()
+        .unwrap();
+        assert!(marked);
+        let other = std::thread::spawn(on_background_thread).join().unwrap();
+        assert!(!other, "a fresh thread is not marked");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_started_from_a_background_thread_runs_below_normal() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::GetPriorityClass;
+        let class = |background: bool| {
+            std::thread::spawn(move || {
+                if background {
+                    mark_background_thread();
+                }
+                let mut child = command(OsStr::new("cmd"), ["/c", "ping -n 3 127.0.0.1 >nul"], None, &[], &[])
+                    .spawn()
+                    .expect("cmd starts");
+                let class = unsafe { GetPriorityClass(HANDLE(child.as_raw_handle())) };
+                let _ = child.kill();
+                let _ = child.wait();
+                class
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(class(true), crate::platform::BELOW_NORMAL_PRIORITY_CLASS);
+        // Unmarked: the child gets this process's class, whatever `cargo test` runs at.
+        let ours = unsafe { GetPriorityClass(windows::Win32::System::Threading::GetCurrentProcess()) };
+        assert_eq!(class(false), ours);
+    }
 
     #[test]
     fn which_searches_each_folder_for_exe_cmd_bat_and_skips_relative_entries() {

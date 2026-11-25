@@ -1,3 +1,4 @@
+mod background;
 mod categories;
 mod clean;
 mod clean_cmds;

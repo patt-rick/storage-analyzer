@@ -29,6 +29,18 @@ pub const TAG_SYMLINK: u32 = 0xA000_000C;
 /// `CREATE_NO_WINDOW` process creation flag.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// `BELOW_NORMAL_PRIORITY_CLASS` process creation flag.
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Put the calling thread in background mode (low CPU, I/O and memory
+/// priority) for the rest of its life. `false` if Windows refused (e.g. it
+/// already is).
+#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
+pub fn enter_background_mode() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok()
+}
+
 /// Is `path` itself a reparse point (junction, symlink, mount point, cloud
 /// placeholder)? Never follows the link.
 pub fn is_reparse(path: &Path) -> io::Result<bool> {
@@ -200,6 +212,18 @@ pub fn windows_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_enters_background_mode_once() {
+        std::thread::spawn(|| {
+            assert!(enter_background_mode(), "first call");
+            // Windows refuses a second BEGIN on a thread already in background
+            // mode: proof the first one took.
+            assert!(!enter_background_mode(), "already in background mode");
+        })
+        .join()
+        .unwrap();
+    }
     use crate::testutil::{junction, write};
 
     #[test]
