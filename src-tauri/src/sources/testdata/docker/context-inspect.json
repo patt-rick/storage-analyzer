@@ -1,0 +1,19 @@
+[
+    {
+        "Name": "desktop-linux",
+        "Metadata": {
+            "Description": "Docker Desktop"
+        },
+        "Endpoints": {
+            "docker": {
+                "Host": "npipe:////./pipe/dockerDesktopLinuxEngine",
+                "SkipTLSVerify": false
+            }
+        },
+        "TLSMaterial": {},
+        "Storage": {
+            "MetadataPath": "C:\\Users\\me\\.docker\\contexts\\meta\\x",
+            "TLSPath": "C:\\Users\\me\\.docker\\contexts\\tls\\x"
+        }
+    }
+]
