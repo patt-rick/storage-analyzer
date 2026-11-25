@@ -50,6 +50,23 @@ cache's size is its `_cacache` folder, the part `npm cache clean` empties (it
 leaves `_npx` and the logs), or the whole folder when npm isn't installed and
 Sweep deletes it. Caches are cleaned one at a time, after project folders.
 
+## Tray and reminders
+
+Sweep lives in the tray. Closing the window closes only the window: scans and
+cleans keep going, and the tray icon (or **Open Sweep** in its menu) brings the
+window back with the latest results. **Quit Sweep** in the tray menu ends it;
+during a clean it first finishes the items already started.
+
+Sweep starts with Windows, in the tray, without a window (turn this off in
+Settings). Once a day, while the window is closed, it rescans quietly at
+background priority. A background rescan never deletes anything: it only
+updates the list and the tray tooltip. When what Sweep would pre-tick reaches
+your reminder threshold (20 GB by default), a notification says so; click it
+to open Sweep. It reminds you again only when that total has grown by 5 GB or a
+week has passed. **Pause reminders** in the tray menu silences them for a day
+or until you resume. **Rescan now** in the tray menu scans at once and tells
+you the result.
+
 ## Safety
 
 A folder is only offered when its project marker sits beside it (`package.json`,
