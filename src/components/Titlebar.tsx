@@ -14,7 +14,12 @@ export function Titlebar() {
         <button aria-label="Maximize" onClick={() => void w.toggleMaximize()}>
           &#x25A1;
         </button>
-        <button aria-label="Close" className="titlebar-close" onClick={() => void w.close()}>
+        <button
+          aria-label="Close"
+          title="Close (Sweep keeps running in the tray)"
+          className="titlebar-close"
+          onClick={() => void w.close()}
+        >
           &#x2715;
         </button>
       </div>

@@ -93,8 +93,8 @@ export const api = {
   getResults: () => invoke<ScanResult | null>("get_results"),
   clean: (scanId: string, ids: string[], dryRun: boolean) =>
     invoke<CleanResponse>("clean", { scanId, ids, dryRun }),
-  /** Start no further item of the running clean; with `close`, close Sweep once it ends. */
-  cleanCancel: (close: boolean) => invoke<void>("clean_cancel", { close }),
+  /** Start no further item of the running clean. */
+  cleanCancel: () => invoke<void>("clean_cancel"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   reveal: (path: string) => invoke<void>("open_in_explorer", { path }),
@@ -113,6 +113,6 @@ export const events = {
   onCleanProgress: on<CleanItemResult>("clean-progress"),
   /** A clean ended (sent to every page, also one reloaded mid-clean). */
   onCleanDone: on<null>("clean-done"),
-  /** The window refused to close because a clean is running. */
-  onCloseBlocked: on<null>("close-blocked"),
+  /** "Rescan now" was chosen in the tray while this window is open. */
+  onRescanRequested: on<null>("rescan-requested"),
 };

@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({
     listDrives: vi.fn(),
   },
   scan: null as null | Record<string, unknown>,
-  closeBlocked: null as null | (() => void),
+  rescan: null as null | (() => void),
   cleanDone: null as null | (() => void),
   progress: null as null | ((r: CleanItemResult) => void),
 }));
@@ -37,8 +37,8 @@ vi.mock("../api", () => ({
       h.cleanDone = cb;
       return Promise.resolve(() => {});
     },
-    onCloseBlocked: (cb: () => void) => {
-      h.closeBlocked = cb;
+    onRescanRequested: (cb: () => void) => {
+      h.rescan = cb;
       return Promise.resolve(() => {});
     },
   },
@@ -84,6 +84,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.rescan = null;
   h.api.getSettings.mockResolvedValue(settings());
   h.api.scanStatus.mockResolvedValue({ busy: "idle", scanId: null, cleanDone: 0, cleanTotal: 0 });
   h.api.clean.mockResolvedValue({ results: [], notes: [] });
@@ -268,48 +269,6 @@ test("Never sweep this is disabled while a clean runs", async () => {
   await act(async () => finish({ results: [], notes: [] }));
 });
 
-test("closing mid-clean explains why the window stays open", async () => {
-  render(<CleanView />);
-  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
-  act(() => h.closeBlocked!());
-  expect((await screen.findByRole("alert")).textContent).toContain("Cleaning — wait for it to finish");
-});
-
-test("the close-blocked message goes once the clean ends", async () => {
-  let finish!: (r: CleanResponse) => void;
-  h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
-  render(<CleanView />);
-  await confirm();
-  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
-  act(() => h.closeBlocked!());
-  expect((await screen.findByRole("alert")).textContent).toContain("Cleaning — wait for it to finish");
-  await act(async () => finish({ results: [], notes: [] }));
-  expect(screen.queryByText(/wait for it to finish/)).toBeNull();
-});
-
-test("an error from the clean stays after a refused close", async () => {
-  let fail!: (e: unknown) => void;
-  h.api.clean.mockReturnValue(new Promise((_, rej) => (fail = rej)));
-  render(<CleanView />);
-  await confirm();
-  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
-  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
-  act(() => h.closeBlocked!());
-  await screen.findByText(/wait for it to finish/);
-  await act(async () => fail("Disk on fire"));
-  expect((await screen.findByRole("alert")).textContent).toContain("Disk on fire");
-});
-
-test("closing mid-clean offers to stop after the current items and close", async () => {
-  h.api.cleanCancel.mockResolvedValue(undefined);
-  render(<CleanView />);
-  await waitFor(() => expect(h.closeBlocked).not.toBeNull());
-  act(() => h.closeBlocked!());
-  fireEvent.click(await screen.findByRole("button", { name: "Stop after current items and close" }));
-  expect(h.api.cleanCancel).toHaveBeenCalledWith(true);
-});
-
 test("a running clean can be stopped after the current items", async () => {
   let finish!: (r: CleanResponse) => void;
   h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
@@ -319,7 +278,7 @@ test("a running clean can be stopped after the current items", async () => {
   await confirm();
   fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
   fireEvent.click(await screen.findByRole("button", { name: "Stop after current items" }));
-  expect(h.api.cleanCancel).toHaveBeenCalledWith(false);
+  expect(h.api.cleanCancel).toHaveBeenCalledWith();
   await act(async () => finish({ results: [], notes: [] }));
   expect(screen.queryByRole("button", { name: "Stop after current items" })).toBeNull();
 });
@@ -332,20 +291,10 @@ test("a clean already running when the page loads is shown, stoppable, until it 
   act(() => h.progress!({ id: "x", outcome: { status: "freed", bytes: 1 } }));
   expect(await screen.findByRole("button", { name: "Cleaning 3/5…" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Stop after current items" }));
-  expect(h.api.cleanCancel).toHaveBeenCalledWith(false);
+  expect(h.api.cleanCancel).toHaveBeenCalledWith();
   act(() => h.cleanDone!());
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Cleaning/ })).toBeNull());
   expect(h.scan!.reload).toHaveBeenCalled();
-});
-
-test("the close-blocked message goes when an attached clean ends", async () => {
-  h.api.scanStatus.mockResolvedValue({ busy: "cleaning", scanId: null, cleanDone: 2, cleanTotal: 5 });
-  render(<CleanView />);
-  await screen.findByRole("button", { name: "Cleaning 2/5…" });
-  act(() => h.closeBlocked!());
-  await screen.findByText(/wait for it to finish/);
-  act(() => h.cleanDone!());
-  await waitFor(() => expect(screen.queryByText(/wait for it to finish/)).toBeNull());
 });
 
 test("a clean that ends while the page attaches is not shown forever", async () => {
@@ -407,4 +356,38 @@ test("the clean summary counts items once caches are in", () => {
   const items = [cand({ id: "a" }), cacheCand({ id: "cache:npm" })];
   expect(cleanSummary(results, false, items)).toMatch(/from 2 items/);
   expect(cleanSummary(results, false)).toMatch(/from 2 folders/);
+});
+
+test("Rescan now in the tray starts a scan when Sweep is idle", async () => {
+  render(<CleanView />);
+  await waitFor(() => expect(h.rescan).not.toBeNull());
+  act(() => h.rescan!());
+  expect(h.scan!.start).toHaveBeenCalledTimes(1);
+});
+
+test("Rescan now in the tray is ignored while the confirm dialog is open", async () => {
+  render(<CleanView />);
+  await confirm();
+  act(() => h.rescan!());
+  expect(h.scan!.start).not.toHaveBeenCalled();
+});
+
+test("Rescan now in the tray is ignored while Settings is open", async () => {
+  render(<CleanView />);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await screen.findByRole("dialog", { name: "Settings" });
+  act(() => h.rescan!());
+  expect(h.scan!.start).not.toHaveBeenCalled();
+});
+
+test("Rescan now in the tray is ignored while a clean runs", async () => {
+  let finish!: (r: CleanResponse) => void;
+  h.api.clean.mockReturnValue(new Promise((r) => (finish = r)));
+  render(<CleanView />);
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await waitFor(() => expect(h.api.clean).toHaveBeenCalled());
+  act(() => h.rescan!());
+  expect(h.scan!.start).not.toHaveBeenCalled();
+  await act(async () => finish({ results: [], notes: [] }));
 });

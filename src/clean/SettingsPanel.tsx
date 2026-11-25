@@ -21,6 +21,7 @@ export function SettingsPanel({
   const [s, setS] = useState<Settings | null>(null);
   const [names, setNames] = useState("");
   const [paths, setPaths] = useState("");
+  const [remind, setRemind] = useState("");
   const [error, setError] = useState<string | null>(null);
   const modalRef = useModal();
 
@@ -33,6 +34,7 @@ export function SettingsPanel({
         setS(v);
         setNames(v.nameExclusions.join("\n"));
         setPaths(v.pathExclusions.join("\n"));
+        setRemind(String(v.reminderGb));
       },
       (e) => setError(String(e)),
     );
@@ -65,7 +67,12 @@ export function SettingsPanel({
 
   async function save() {
     if (!s || busy) return;
-    const next: Settings = { ...s, nameExclusions: lines(names), pathExclusions: lines(paths) };
+    const next: Settings = {
+      ...s,
+      nameExclusions: lines(names),
+      pathExclusions: lines(paths),
+      reminderGb: Math.max(1, Math.floor(Number(remind)) || 1),
+    };
     try {
       await api.setSettings(next);
     } catch (e) {
@@ -116,6 +123,23 @@ export function SettingsPanel({
           <input type="checkbox" checked={s.dryRun} onChange={(e) => setS({ ...s, dryRun: e.target.checked })} /> Dry
           run: log what would be deleted, delete nothing
         </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={s.autostart}
+            onChange={(e) => setS({ ...s, autostart: e.target.checked })}
+          />{" "}
+          Start Sweep in the tray when I sign in to Windows
+        </label>
+        <label htmlFor="remind">Remind me when at least this much can be reclaimed (GB)</label>
+        <input
+          id="remind"
+          type="number"
+          min={1}
+          step={1}
+          value={remind}
+          onChange={(e) => setRemind(e.target.value)}
+        />
         <div className="modal-actions">
           <button onClick={() => onClose(null)}>Cancel</button>
           <button className="primary" disabled={busy} onClick={() => void save()}>

@@ -81,3 +81,53 @@ test("focus is trapped in the settings panel and the page behind is inert", asyn
   fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(save);
 });
+
+test("start with Windows and the reminder threshold are saved", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+  });
+  h.api.setSettings.mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  const auto = (await screen.findByLabelText(/Start Sweep in the tray/)) as HTMLInputElement;
+  expect(auto.checked).toBe(true);
+  fireEvent.click(auto);
+  const remind = screen.getByLabelText(/Remind me when/) as HTMLInputElement;
+  expect(remind.value).toBe("20");
+  fireEvent.change(remind, { target: { value: "35" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ autostart: false, reminderGb: 35 }));
+});
+
+test.each([
+  ["0", 1],
+  ["", 1],
+  ["2.5", 2],
+])("a reminder threshold typed as %j is saved as %i GB", async (typed, saved) => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+  });
+  h.api.setSettings.mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  const remind = (await screen.findByLabelText(/Remind me when/)) as HTMLInputElement;
+  // The field keeps what is typed (clearing it to type a new number works).
+  fireEvent.change(remind, { target: { value: typed } });
+  expect(remind.value).toBe(typed);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ reminderGb: saved }));
+});

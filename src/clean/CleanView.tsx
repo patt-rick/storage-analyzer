@@ -60,10 +60,6 @@ interface Confirming {
 }
 
 /** Shown when closing is refused mid-clean; cleared when the clean ends. */
-const CLOSE_BLOCKED = "Cleaning — wait for it to finish before closing Sweep.";
-/** Drop the close-blocked message, keeping any other error. */
-const withoutCloseBlocked = (e: string | null) => (e === CLOSE_BLOCKED ? null : e);
-
 export function CleanView() {
   const scan = useScan();
   const [groupBy, setGroupBy] = useState<GroupBy>("project");
@@ -79,21 +75,10 @@ export function CleanView() {
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Closing was refused mid-clean: offer to stop after the running items and close.
-  const [closeOffer, setCloseOffer] = useState(false);
   const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
     void api.getSettings().then(setSettings, (e) => setError(String(e)));
-  }, []);
-
-  // The backend keeps the window open while a clean runs; say why.
-  useEffect(() => {
-    const off = events.onCloseBlocked(() => {
-      setError(CLOSE_BLOCKED);
-      setCloseOffer(true);
-    });
-    return () => void off.then((f) => f());
   }, []);
 
   const now = Math.floor(Date.now() / 1000);
@@ -128,8 +113,6 @@ export function CleanView() {
       attached.current = false;
       setCleaning(null);
       setStopping(false);
-      setCloseOffer(false);
-      setError(withoutCloseBlocked);
       void reload.current().catch((e) => setError(String(e)));
     }
     // Listening first: a clean ending from here on is seen.
@@ -192,20 +175,14 @@ export function CleanView() {
       off?.();
       setCleaning(null);
       setStopping(false);
-      setCloseOffer(false);
-      setError(withoutCloseBlocked);
       reclaiming.current = false;
     }
   }
 
-  async function stopClean(close: boolean) {
+  async function stopClean() {
     setStopping(true);
-    if (close) {
-      setCloseOffer(false);
-      setError("Stopping after the current items; Sweep closes when they finish.");
-    }
     try {
-      await api.cleanCancel(close);
+      await api.cleanCancel();
     } catch (e) {
       setError(String(e));
     }
@@ -226,6 +203,18 @@ export function CleanView() {
   }
 
   const busy = scan.scanning || cleaning !== null;
+  // "Rescan now" from the tray: the page's own Rescan, unless something is
+  // in the way (a dialog open, a scan or clean running).
+  const rescanFromTray = useRef<() => void>(() => {});
+  rescanFromTray.current = () => {
+    if (busy || confirming || showSettings) return;
+    setError(null);
+    void scan.start().catch((e) => setError(String(e)));
+  };
+  useEffect(() => {
+    const off = events.onRescanRequested(() => rescanFromTray.current());
+    return () => void off.then((f) => f());
+  }, []);
   const problems =
     summary?.results.filter((r) => r.outcome.status !== "freed" && r.outcome.status !== "dryRun") ?? [];
   const dryRunNotes = summary?.results.filter((r) => r.outcome.status === "dryRun" && r.outcome.note) ?? [];
@@ -252,7 +241,7 @@ export function CleanView() {
           </button>
         )}
         {cleaning && (
-          <button disabled={stopping} onClick={() => void stopClean(false)}>
+          <button disabled={stopping} onClick={() => void stopClean()}>
             {stopping ? "Stopping…" : "Stop after current items"}
           </button>
         )}
@@ -278,9 +267,6 @@ export function CleanView() {
       {shownError && (
         <div className="error" role="alert">
           {shownError}
-          {closeOffer && (
-            <button onClick={() => void stopClean(true)}>Stop after current items and close</button>
-          )}
         </div>
       )}
       {summary && (
