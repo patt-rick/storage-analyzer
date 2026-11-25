@@ -131,3 +131,60 @@ test.each([
   await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ reminderGb: saved }));
 });
+
+test("a huge reminder threshold is capped", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+  });
+  h.api.setSettings.mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  const remind = (await screen.findByLabelText(/Remind me when/)) as HTMLInputElement;
+  fireEvent.change(remind, { target: { value: "5000000000" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ reminderGb: 100000 }));
+});
+
+test("saved but autostart unchanged: the panel closes as saved and passes the warning on", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+  });
+  const msg = "Settings saved, but starting with Windows couldn't be changed: Access is denied.";
+  h.api.setSettings.mockRejectedValueOnce(msg);
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ autostart: true }), msg);
+});
+
+test("a failed save keeps the panel open with the error", async () => {
+  h.api.getSettings.mockResolvedValueOnce({
+    roots: [],
+    nameExclusions: [],
+    pathExclusions: [],
+    ageDays: 30,
+    dryRun: false,
+    autostart: true,
+    reminderGb: 20,
+  });
+  h.api.setSettings.mockRejectedValueOnce("Disk full");
+  const onClose = vi.fn();
+  render(<SettingsPanel onClose={onClose} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Disk full")).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+});

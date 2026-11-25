@@ -42,17 +42,16 @@ pub fn change(current: Option<&str>, want: bool, command: &str) -> Change {
     }
 }
 
-/// Debug builds, and any exe in a `…\target\debug` or `…\target\release`
-/// folder, leave the Run key alone unless `SWEEP_DEV_AUTOSTART=1`: a sign-in
+/// Debug builds, and any exe under a `target` folder (`…\target\debug`,
+/// `…\target\<triple>\release`, …), leave the Run key alone unless `SWEEP_DEV_AUTOSTART=1`: a sign-in
 /// must never start a build out of the repo (Decision 11).
 pub fn may_touch_registry(debug_build: bool, exe: &Path, dev_opt_in: Option<&str>) -> bool {
     if dev_opt_in == Some("1") {
         return true;
     }
-    let in_repo = exe.parent().is_some_and(|d| {
-        let d = d.to_string_lossy().to_ascii_lowercase();
-        d.ends_with(r"\target\debug") || d.ends_with(r"\target\release")
-    });
+    let in_repo = exe
+        .parent()
+        .is_some_and(|d| d.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target")));
     !debug_build && !in_repo
 }
 
@@ -118,6 +117,12 @@ mod tests {
         assert!(!may_touch_registry(true, debug, Some("0")));
         assert!(may_touch_registry(true, debug, Some("1")));
         assert!(may_touch_registry(false, release, Some("1")));
+        let triple = Path::new(r"C:\repos\sweep\src-tauri\target\x86_64-pc-windows-msvc\release\sweep.exe");
+        assert!(!may_touch_registry(false, triple, None), "a release build for a target triple");
+        let custom = Path::new(r"D:\build\target\release\sweep.exe");
+        assert!(!may_touch_registry(false, custom, None), "a custom target folder");
+        let named = Path::new(r"C:\Program Files\Targeted\Sweep.exe");
+        assert!(may_touch_registry(false, named, None), "only a folder named exactly `target`");
     }
 
     #[test]

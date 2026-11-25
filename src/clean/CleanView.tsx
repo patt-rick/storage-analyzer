@@ -59,7 +59,6 @@ interface Confirming {
   dryRun: boolean;
 }
 
-/** Shown when closing is refused mid-clean; cleared when the clean ends. */
 export function CleanView() {
   const scan = useScan();
   const [groupBy, setGroupBy] = useState<GroupBy>("project");
@@ -323,10 +322,11 @@ export function CleanView() {
       {showSettings && (
         <SettingsPanel
           busy={cleaning !== null}
-          onClose={(saved) => {
+          onClose={(saved, warning) => {
             setShowSettings(false);
             if (!saved) return;
             setSettings(saved);
+            if (warning) setError(warning);
             // New exclusions apply to the rows on screen right away.
             void scan.reload().catch((e) => setError(String(e)));
           }}

@@ -222,17 +222,21 @@ fn win32(e: WIN32_ERROR) -> io::Result<()> {
     }
 }
 
-/// A `REG_SZ` value under `HKEY_CURRENT_USER\<key>`; `None` if the key or
+/// A `REG_SZ` (or unexpanded `REG_EXPAND_SZ`) value under `HKEY_CURRENT_USER\<key>`; `None` if the key or
 /// the value doesn't exist.
 pub fn user_reg_get(key: &str, name: &str) -> io::Result<Option<String>> {
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
     let (k, n) = (wide(key), wide(name));
     let get = |buf: Option<&mut [u16]>, len: &mut u32| unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             PCWSTR(k.as_ptr()),
             PCWSTR(n.as_ptr()),
-            RRF_RT_REG_SZ,
+            // A value someone rewrote as REG_EXPAND_SZ is read as written,
+            // not refused (it would then fail every start and every Save).
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
             None,
             buf.map(|b| b.as_mut_ptr().cast()),
             Some(std::ptr::from_mut(len)),
@@ -306,6 +310,25 @@ mod tests {
         user_reg_delete(&key.0, "v").unwrap();
         assert_eq!(user_reg_get(&key.0, "v").unwrap(), None);
         user_reg_delete(&key.0, "v").unwrap(); // deleting a missing value is fine
+    }
+
+    #[test]
+    fn an_expandable_string_value_is_read_as_written() {
+        use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_EXPAND_SZ};
+        let key = crate::testutil::TestKey::new();
+        let (k, n, d) = (wide(&key.0), wide("v"), wide(r"%LOCALAPPDATA%\Sweep\Sweep.exe"));
+        let r = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(k.as_ptr()),
+                PCWSTR(n.as_ptr()),
+                REG_EXPAND_SZ.0,
+                Some(d.as_ptr().cast()),
+                (d.len() * 2) as u32,
+            )
+        };
+        win32(r).unwrap();
+        assert_eq!(user_reg_get(&key.0, "v").unwrap().as_deref(), Some(r"%LOCALAPPDATA%\Sweep\Sweep.exe"));
     }
 
     #[test]

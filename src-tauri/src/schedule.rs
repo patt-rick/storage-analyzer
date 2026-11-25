@@ -51,15 +51,16 @@ fn new_scan_id(origin: &str) -> String {
     format!("{origin}-{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
 }
 
-/// After any scan: the tooltip shows the new total; a daily scan may remind;
+/// After any scan that ran to the end: the tooltip shows the new total; a daily scan may remind;
 /// a scan the user asked for (tray, or the page's Rescan once the window is
 /// gone) reports its result (Decisions 9, 10). `notify` never toasts while
 /// the window is open.
 pub fn scan_ended(app: &AppHandle, st: &Arc<AppState>, end: ScanEnd) {
-    tray::refresh_total(app);
+    // A cancelled scan's partial rows would understate the total.
     if end.cancelled {
         return;
     }
+    tray::refresh_total(app);
     match end.origin {
         ScanOrigin::Daily => notify(app, st, false),
         ScanOrigin::User | ScanOrigin::Tray => notify(app, st, true),

@@ -11,8 +11,19 @@ pub const MAIN: &str = "main";
 /// A build is under way: a second open must not build a second window.
 static BUILDING: AtomicBool = AtomicBool::new(false);
 
+/// Open, or being built: either way the user is about to look at it, so no
+/// daily scan starts and the tray's Rescan goes to the page.
 pub fn is_open(app: &AppHandle) -> bool {
-    app.get_webview_window(MAIN).is_some()
+    BUILDING.load(Ordering::SeqCst) || app.get_webview_window(MAIN).is_some()
+}
+
+/// Clears `BUILDING` when the build thread ends, panic or not: a stuck flag
+/// would keep the window from ever opening again.
+struct BuildingOnDrop;
+impl Drop for BuildingOnDrop {
+    fn drop(&mut self) {
+        BUILDING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Show the window, building it if it was closed. Safe from any thread:
@@ -30,10 +41,11 @@ pub fn open(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
+        let building = BuildingOnDrop;
         // Built by an open that finished just before this one claimed
         // `BUILDING`: show that one instead of building a second.
         if let Some(w) = app.get_webview_window(MAIN) {
-            BUILDING.store(false, Ordering::SeqCst);
+            drop(building);
             let _ = w.set_focus();
             return;
         }
@@ -50,7 +62,7 @@ pub fn open(app: &AppHandle) {
                     .and_then(|b| b.build())
                     .map_err(|e| e.to_string())
             });
-        BUILDING.store(false, Ordering::SeqCst);
+        drop(building);
         match built {
             Ok(w) => {
                 let _ = w.set_focus();

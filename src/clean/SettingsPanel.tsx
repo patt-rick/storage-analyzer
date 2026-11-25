@@ -4,6 +4,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Settings } from "../api";
 import { useModal } from "./useModal";
 
+/** The backend saved the settings but couldn't change the Run value. */
+const SAVED_BUT = "Settings saved, but";
+/** Highest reminder threshold accepted (GB); the backend holds a u32. */
+const MAX_REMIND_GB = 100_000;
+
 const lines = (t: string) =>
   t
     .split("\n")
@@ -14,7 +19,8 @@ export function SettingsPanel({
   onClose,
   busy = false,
 }: {
-  onClose: (saved: Settings | null) => void;
+  /** `warning`: saved, but something that goes with the save failed. */
+  onClose: (saved: Settings | null, warning?: string) => void;
   /** A clean is running: saving now would change exclusions mid-clean. */
   busy?: boolean;
 }) {
@@ -71,12 +77,19 @@ export function SettingsPanel({
       ...s,
       nameExclusions: lines(names),
       pathExclusions: lines(paths),
-      reminderGb: Math.max(1, Math.floor(Number(remind)) || 1),
+      reminderGb: Math.min(MAX_REMIND_GB, Math.max(1, Math.floor(Number(remind)) || 1)),
     };
     try {
       await api.setSettings(next);
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      // Saved: close as saved, so the page uses the new settings, and say
+      // what failed. Staying open would offer a Save that fails the same way.
+      if (msg.startsWith(SAVED_BUT)) {
+        onClose(next, msg);
+        return;
+      }
+      setError(msg);
       return;
     }
     onClose(next);
