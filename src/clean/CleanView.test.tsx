@@ -52,6 +52,8 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   pathExclusions: [],
   ageDays: 30,
   dryRun: false,
+  autostart: true,
+  reminderGb: 20,
   ...over,
 });
 

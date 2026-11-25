@@ -36,6 +36,10 @@ export interface Settings {
   pathExclusions: string[];
   ageDays: number;
   dryRun: boolean;
+  /** Start Sweep in the tray when the user signs in to Windows. */
+  autostart: boolean;
+  /** Remind once the pre-ticked total reaches this many GB. */
+  reminderGb: number;
 }
 
 export type CleanOutcome =

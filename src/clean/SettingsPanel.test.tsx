@@ -22,6 +22,8 @@ test("unreadable settings: no editable defaults, no Save, until a retry loads th
     pathExclusions: ["D:\\code\\precious"],
     ageDays: 30,
     dryRun: false,
+    autostart: true,
+    reminderGb: 20,
   });
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   const save = await screen.findByRole("button", { name: "Save" });
@@ -43,6 +45,8 @@ test("Save is disabled while Sweep is busy", async () => {
     pathExclusions: [],
     ageDays: 30,
     dryRun: false,
+    autostart: true,
+    reminderGb: 20,
   });
   render(<SettingsPanel onClose={vi.fn()} busy />);
   const save = (await screen.findByRole("button", { name: "Save" })) as HTMLButtonElement;
@@ -58,6 +62,8 @@ test("focus is trapped in the settings panel and the page behind is inert", asyn
     pathExclusions: [],
     ageDays: 30,
     dryRun: false,
+    autostart: true,
+    reminderGb: 20,
   });
   render(
     <>

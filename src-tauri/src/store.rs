@@ -20,6 +20,11 @@ pub struct Settings {
     pub path_exclusions: Vec<String>,
     pub age_days: u32,
     pub dry_run: bool,
+    /// Start Sweep in the tray (no window) when the user signs in to Windows.
+    pub autostart: bool,
+    /// Remind (toast) once the pre-ticked total reaches this many GB (GiB,
+    /// as the UI shows sizes). At least 1.
+    pub reminder_gb: u32,
 }
 
 impl Default for Settings {
@@ -30,6 +35,8 @@ impl Default for Settings {
             path_exclusions: vec![],
             age_days: 30,
             dry_run: false,
+            autostart: true,
+            reminder_gb: 20,
         }
     }
 }
@@ -58,6 +65,7 @@ impl Settings {
             roots,
             name_exclusions: tidy(self.name_exclusions),
             path_exclusions,
+            reminder_gb: self.reminder_gb.max(1),
             ..self
         })
     }
@@ -252,6 +260,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn autostart_is_on_and_reminders_start_at_20_gb_by_default() {
+        let s = Settings::default();
+        assert!(s.autostart);
+        assert_eq!(s.reminder_gb, 20);
+    }
+
+    #[test]
+    fn settings_saved_before_step_3_load_with_the_new_defaults() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        fs::write(t.path().join("settings.json"), r#"{"roots":[],"ageDays":7}"#).unwrap();
+        let v = s.load_settings().unwrap();
+        assert_eq!(v.age_days, 7);
+        assert!(v.autostart);
+        assert_eq!(v.reminder_gb, 20);
+    }
+
+    #[test]
+    fn a_zero_reminder_threshold_is_raised_to_1_gb() {
+        let v = Settings { reminder_gb: 0, ..Settings::default() }.cleaned().unwrap();
+        assert_eq!(v.reminder_gb, 1);
+    }
+
+    #[test]
+    fn new_fields_use_camel_case_on_disk() {
+        let json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(json.contains(r#""autostart":true"#), "{json}");
+        assert!(json.contains(r#""reminderGb":20"#), "{json}");
+    }
+
+    #[test]
     fn settings_round_trip_and_default() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path().join("Sweep"));
@@ -310,6 +349,8 @@ mod tests {
             path_exclusions: vec![concat!("\t", r"D:\x", "\t").into(), "".into()],
             age_days: 7,
             dry_run: true,
+            autostart: false,
+            reminder_gb: 5,
         }
         .cleaned()
         .unwrap();
@@ -317,6 +358,7 @@ mod tests {
         assert_eq!(v.name_exclusions, vec!["keep".to_string()]);
         assert_eq!(v.path_exclusions, vec![r"D:\x".to_string()]);
         assert_eq!((v.age_days, v.dry_run), (7, true));
+        assert_eq!((v.autostart, v.reminder_gb), (false, 5));
     }
 
     #[test]
