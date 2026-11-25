@@ -154,6 +154,9 @@ pub enum CleanOutcome {
     /// cleaned items counts in each, so a sum over items may overstate.
     Freed { bytes: u64 },
     Partial { freed: u64, reason: String },
+    /// Moved to the Recycle Bin (Recycle Bin mode): restorable, and no disk
+    /// space is freed until the bin is emptied.
+    Recycled { bytes: u64 },
     Failed { reason: String },
     Skipped { reason: String },
     /// `note`: what the size doesn't tell (a pnpm prune frees less).
@@ -180,6 +183,12 @@ mod tests {
         assert_eq!(serde_json::to_string(&CandidateKind::Cache).unwrap(), "\"cache\"");
         assert_eq!(serde_json::to_string(&CandidateKind::ProjectFolder).unwrap(), "\"projectFolder\"");
         assert_eq!(serde_json::to_string(&GitBadge::NotApplicable).unwrap(), "\"notApplicable\"");
+    }
+
+    #[test]
+    fn recycled_serializes_for_the_ui_and_history() {
+        let json = serde_json::to_string(&CleanOutcome::Recycled { bytes: 5 }).unwrap();
+        assert_eq!(json, r#"{"status":"recycled","bytes":5}"#);
     }
 
     #[test]

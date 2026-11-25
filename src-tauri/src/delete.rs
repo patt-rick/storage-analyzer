@@ -1,5 +1,8 @@
-//! Permanent folder delete. `std::fs::remove_dir_all` on Windows removes links
-//! as links (never follows a junction or symlink) and resists path swaps.
+//! Folder delete: permanent, or to the Recycle Bin (Recycle Bin mode, step
+//! 6). `std::fs::remove_dir_all` on Windows removes links as links (never
+//! follows a junction or symlink) and resists path swaps. The Recycle Bin path
+//! never deletes anything permanently: an item the bin can't take is aborted
+//! and reported failed.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -39,6 +42,23 @@ pub fn delete_counted(path: &Path, before: u64) -> CleanOutcome {
                 CleanOutcome::Failed { reason: e.to_string() }
             }
         }
+    }
+}
+
+/// How a source's own delete acts: permanently (the default) or into the
+/// Recycle Bin (Settings: "Move to the Recycle Bin…").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Permanent,
+    Recycle,
+}
+
+/// A project folder's delete (`delete_counted`), or its recycle.
+pub fn counted(path: &Path, before: u64, mode: Mode) -> CleanOutcome {
+    match mode {
+        Mode::Permanent => delete_counted(path, before),
+        Mode::Recycle => recycle(path, before),
     }
 }
 
@@ -96,16 +116,47 @@ fn put_back(aside: &Path, path: &Path, why: &str) -> CleanOutcome {
 /// moved copy. If something inside is in use, the rename fails and nothing is
 /// touched. A delete that stops part-way leaves only the moved-aside copy,
 /// never a half-emptied cache at the tool's path.
+#[cfg(test)]
 pub fn delete_moved_aside(path: &Path, before: u64) -> CleanOutcome {
+    moved_aside(path, before, Mode::Permanent)
+}
+
+/// `delete_moved_aside`, or in Recycle Bin mode: move aside the same way,
+/// then recycle the moved copy, so the tool's path is never left half-done
+/// either way. Restoring it from the bin puts back the moved-aside name.
+pub fn moved_aside(path: &Path, before: u64, mode: Mode) -> CleanOutcome {
+    let aside = match move_aside(path) {
+        Ok(a) => a,
+        Err(skipped) => return skipped,
+    };
+    let done = match mode {
+        Mode::Permanent => delete_counted(&aside, before),
+        Mode::Recycle => recycle(&aside, before),
+    };
+    match done {
+        CleanOutcome::Partial { freed, reason } => CleanOutcome::Partial {
+            freed,
+            reason: format!("{reason}; the rest is in {}", aside.display()),
+        },
+        CleanOutcome::Failed { reason } => CleanOutcome::Failed {
+            reason: format!("{reason}; the folder is now {}", aside.display()),
+        },
+        done => done,
+    }
+}
+
+/// Move `path` aside in one rename and check what moved; `Err` is the
+/// outcome to report (nothing deleted, put back if it moved a link).
+fn move_aside(path: &Path) -> Result<PathBuf, CleanOutcome> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return CleanOutcome::Skipped { reason: "Not a folder Sweep can move".into() };
+        return Err(CleanOutcome::Skipped { reason: "Not a folder Sweep can move".into() });
     };
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let Some(aside) = aside_path(parent, name, stamp, &ASIDE) else {
-        return CleanOutcome::Skipped { reason: "Couldn't find a free name to move it aside".into() };
+        return Err(CleanOutcome::Skipped { reason: "Couldn't find a free name to move it aside".into() });
     };
     if let Err(e) = rename_no_replace(path, &aside) {
-        return CleanOutcome::Skipped { reason: move_aside_error(&e) };
+        return Err(CleanOutcome::Skipped { reason: move_aside_error(&e) });
     }
     // The rename moved whatever sat at `path`. A link swapped in after the
     // last check moves as a link, and a link swapped onto an ancestor means
@@ -116,17 +167,283 @@ pub fn delete_moved_aside(path: &Path, before: u64) -> CleanOutcome {
         Err(_) => Some("Path can't be read"),
     };
     if let Some(why) = moved_a_link.or_else(|| safety::no_links_on_path(&aside).err()) {
-        return put_back(&aside, path, why);
+        return Err(put_back(&aside, path, why));
     }
-    match delete_counted(&aside, before) {
-        CleanOutcome::Partial { freed, reason } => CleanOutcome::Partial {
-            freed,
-            reason: format!("{reason}; the rest is in {}", aside.display()),
+    Ok(aside)
+}
+
+// ------------------------------------------------------------ Recycle Bin
+
+pub const TOO_BIG: &str = "Too big for the Recycle Bin, or this drive has none; nothing was deleted";
+
+/// What the shell's file operation told the progress sink.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShellReport {
+    /// The sink refused a delete that wouldn't have gone to the bin.
+    pub aborted: bool,
+    /// Every delete the shell reported (at least one) succeeded and landed
+    /// in the bin (`PostDeleteItem` gave the item's new place there).
+    pub confirmed: bool,
+    /// The operation's own error, if any.
+    pub error: Option<String>,
+}
+
+/// May the shell delete this item? Only when it will go to the bin.
+pub fn allow_delete(dwflags: u32) -> bool {
+    use windows::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
+    dwflags & (TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32) != 0
+}
+
+/// The outcome of a recycle, from what the sink saw and what is left at the
+/// path (`None`: gone; `Some(bytes)`: still there). Never "Recycled" without
+/// the shell's own confirmation that the item is in the bin.
+pub fn recycle_outcome(r: &ShellReport, left: Option<u64>, before: u64) -> CleanOutcome {
+    let why = || {
+        if r.aborted {
+            TOO_BIG.to_string()
+        } else {
+            r.error.clone().unwrap_or_else(|| "Still there after moving it to the Recycle Bin".into())
+        }
+    };
+    match left {
+        None if r.confirmed => CleanOutcome::Recycled { bytes: before },
+        None => CleanOutcome::Failed { reason: "Removed, but Windows didn't confirm it is in the Recycle Bin".into() },
+        Some(left) if left < before && r.confirmed => CleanOutcome::Partial {
+            freed: before - left,
+            reason: format!("{}; only part of it went to the Recycle Bin", why()),
         },
-        CleanOutcome::Failed { reason } => CleanOutcome::Failed {
-            reason: format!("{reason}; the folder is now {}", aside.display()),
+        Some(left) if left < before => CleanOutcome::Failed {
+            reason: format!("{}; part of it was removed and Windows didn't confirm it is in the Recycle Bin", why()),
         },
-        done => done,
+        Some(_) => CleanOutcome::Failed { reason: why() },
+    }
+}
+
+/// Move `path` (just measured at `before` bytes, every check run right
+/// before) to the Recycle Bin. Never deletes it permanently.
+pub fn recycle(path: &Path, before: u64) -> CleanOutcome {
+    let report = shell_recycle(path);
+    let left = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Ok(m) if m.is_file() => Some(before),
+        _ => Some(size::measure_alone(path).map_or(before, |m| m.bytes)),
+    };
+    recycle_outcome(&report, left, before)
+}
+
+#[cfg(not(test))]
+fn shell_recycle(path: &Path) -> ShellReport {
+    shell::recycle(path)
+}
+
+/// Tests never touch the real Recycle Bin: an item goes to a `fake-recycle-bin`
+/// folder that an ancestor holds (a test without one panics). An item
+/// holding a file named `TOO_BIG_FOR_BIN` is refused like one the bin can't take.
+#[cfg(test)]
+fn shell_recycle(path: &Path) -> ShellReport {
+    static N: AtomicU64 = AtomicU64::new(0);
+    if path.join("TOO_BIG_FOR_BIN").exists() {
+        return ShellReport { aborted: true, confirmed: false, error: None };
+    }
+    let bin = path
+        .ancestors()
+        .skip(1)
+        .map(|a| a.join("fake-recycle-bin"))
+        .find(|b| b.is_dir())
+        .unwrap_or_else(|| panic!("a test recycled {} without a fake-recycle-bin above it", path.display()));
+    let to = bin.join(format!("{}", N.fetch_add(1, Ordering::Relaxed)));
+    match fs::rename(path, &to) {
+        Ok(()) => ShellReport { aborted: false, confirmed: true, error: None },
+        Err(e) => ShellReport { aborted: false, confirmed: false, error: Some(e.to_string()) },
+    }
+}
+
+/// The real Recycle Bin: `IFileOperation` on an STA thread of its own.
+pub mod shell {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use windows::core::{implement, Ref, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+        SHCreateItemFromParsingName, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_UI,
+    };
+
+    use super::{allow_delete, ShellReport};
+
+    /// Watches the operation: refuses any delete that wouldn't go to the bin,
+    /// and records whether each delete landed there.
+    #[implement(IFileOperationProgressSink)]
+    pub struct Sink {
+        pub aborted: AtomicBool,
+        pub posts: AtomicU32,
+        pub all_in_bin: AtomicBool,
+    }
+
+    impl Default for Sink {
+        fn default() -> Self {
+            Sink { aborted: AtomicBool::new(false), posts: AtomicU32::new(0), all_in_bin: AtomicBool::new(true) }
+        }
+    }
+
+    type R = windows::core::Result<()>;
+
+    impl IFileOperationProgressSink_Impl for Sink_Impl {
+        fn StartOperations(&self) -> R {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> R {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> R {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> R {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> R {
+            Ok(())
+        }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> R {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> R {
+            Ok(())
+        }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> R {
+            Ok(())
+        }
+        fn PreDeleteItem(&self, dwflags: u32, _: Ref<IShellItem>) -> R {
+            if allow_delete(dwflags) {
+                Ok(())
+            } else {
+                // Would be deleted permanently: never.
+                self.aborted.store(true, Ordering::SeqCst);
+                Err(E_ABORT.into())
+            }
+        }
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, hrdelete: HRESULT, newly: Ref<IShellItem>) -> R {
+            self.posts.fetch_add(1, Ordering::SeqCst);
+            if hrdelete.is_err() || newly.is_null() {
+                self.all_in_bin.store(false, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> R {
+            Ok(())
+        }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> R {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> R {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> R {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> R {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> R {
+            Ok(())
+        }
+    }
+
+    /// Recycle `path` on a new STA thread.
+    pub fn recycle(path: &Path) -> ShellReport {
+        let p: PathBuf = path.to_path_buf();
+        std::thread::Builder::new()
+            .name("sweep-recycle".into())
+            .spawn(move || run(&p))
+            .map_err(|e| e.to_string())
+            .and_then(|h| h.join().map_err(|_| "The Recycle Bin call crashed".to_string()))
+            .unwrap_or_else(|e| ShellReport { aborted: false, confirmed: false, error: Some(e) })
+    }
+
+    fn run(path: &Path) -> ShellReport {
+        let failed = |e: String| ShellReport { aborted: false, confirmed: false, error: Some(e) };
+        if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_err() {
+            return failed("Couldn't start the Recycle Bin call".into());
+        }
+        // Every COM object is released inside `operate`, before CoUninitialize.
+        let report = operate(path).unwrap_or_else(|e| failed(e.message()));
+        unsafe { CoUninitialize() };
+        report
+    }
+
+    fn operate(path: &Path) -> windows::core::Result<ShellReport> {
+        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        let sink = windows::core::ComObject::new(Sink::default());
+        let callback: IFileOperationProgressSink = sink.to_interface();
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            // Recycle, no UI of any kind (no prompt can turn into a
+            // permanent delete), fail on the first error.
+            op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NO_UI | FOFX_EARLYFAILURE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
+            let cookie = op.Advise(&callback)?;
+            op.DeleteItem(&item, None)?;
+            let performed = op.PerformOperations();
+            let any_aborted = op.GetAnyOperationsAborted().map_or(true, |b| b.as_bool());
+            let _ = op.Unadvise(cookie);
+            let aborted = sink.aborted.load(Ordering::SeqCst);
+            let confirmed = !aborted
+                && !any_aborted
+                && sink.posts.load(Ordering::SeqCst) > 0
+                && sink.all_in_bin.load(Ordering::SeqCst);
+            let error = performed.err().map(|e| e.message()).filter(|m| !m.is_empty());
+            Ok(ShellReport { aborted, confirmed, error })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_sink_refuses_a_delete_that_would_not_go_to_the_bin() {
+            let sink = windows::core::ComObject::new(Sink::default());
+            let i: IFileOperationProgressSink = sink.to_interface();
+            let refused = unsafe { i.PreDeleteItem(0, None::<&IShellItem>) };
+            assert_eq!(refused.unwrap_err().code(), E_ABORT);
+            assert!(sink.aborted.load(Ordering::SeqCst));
+
+            let sink = windows::core::ComObject::new(Sink::default());
+            let i: IFileOperationProgressSink = sink.to_interface();
+            assert!(unsafe { i.PreDeleteItem(128, None::<&IShellItem>) }.is_ok(), "TSF_DELETE_RECYCLE_IF_POSSIBLE");
+            assert!(!sink.aborted.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn a_delete_not_landing_in_the_bin_is_not_confirmed() {
+            let sink = windows::core::ComObject::new(Sink::default());
+            let i: IFileOperationProgressSink = sink.to_interface();
+            unsafe { i.PostDeleteItem(0, None::<&IShellItem>, HRESULT(0), None::<&IShellItem>) }.unwrap();
+            assert_eq!(sink.posts.load(Ordering::SeqCst), 1);
+            assert!(!sink.all_in_bin.load(Ordering::SeqCst), "no new item in the bin");
+        }
+
+        /// The real Recycle Bin (run by hand: it leaves entries in the bin).
+        /// A folder holding a junction goes to the bin whole; the junction's
+        /// target is untouched.
+        #[test]
+        #[ignore = "uses the real Recycle Bin"]
+        fn recycle_end_to_end() {
+            let (_t, root) = crate::testutil::tmp();
+            let target = root.join("target-outside");
+            crate::testutil::write(&target.join("keep.bin"), 10);
+            let item = root.join("sweep-recycle-test");
+            crate::testutil::write(&item.join("a.bin"), 1000);
+            crate::testutil::junction(&item.join("link"), &target);
+            let r = recycle(&item);
+            assert_eq!(r, ShellReport { aborted: false, confirmed: true, error: None });
+            assert!(!item.exists());
+            assert!(target.join("keep.bin").exists(), "a junction's target is never touched");
+        }
     }
 }
 
@@ -339,5 +656,59 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(root.join("cache")).unwrap(), "new");
         assert_eq!(fs::read_to_string(&aside).unwrap(), "moved");
+    }
+
+    #[test]
+    fn a_recycle_is_reported_only_when_windows_confirms_it() {
+        let ok = ShellReport { aborted: false, confirmed: true, error: None };
+        let unconfirmed = ShellReport { aborted: false, confirmed: false, error: None };
+        let aborted = ShellReport { aborted: true, confirmed: false, error: Some("cancelled".into()) };
+        let failed = ShellReport { aborted: false, confirmed: false, error: Some("In use".into()) };
+        assert_eq!(recycle_outcome(&ok, None, 10), CleanOutcome::Recycled { bytes: 10 });
+        // Gone, but nothing confirmed it landed in the bin: never "Recycled".
+        assert!(matches!(recycle_outcome(&unconfirmed, None, 10), CleanOutcome::Failed { reason } if reason.contains("didn't confirm")));
+        // The bin can't take it (spec: too-large item aborted and reported failed).
+        assert_eq!(recycle_outcome(&aborted, Some(10), 10), CleanOutcome::Failed { reason: TOO_BIG.into() });
+        assert_eq!(recycle_outcome(&failed, Some(10), 10), CleanOutcome::Failed { reason: "In use".into() });
+        assert!(matches!(recycle_outcome(&ok, Some(4), 10), CleanOutcome::Partial { freed: 6, .. }));
+        assert!(matches!(recycle_outcome(&failed, Some(4), 10), CleanOutcome::Failed { reason } if reason.contains("didn't confirm")));
+        assert!(matches!(recycle_outcome(&ok, Some(10), 10), CleanOutcome::Failed { .. }), "still there");
+    }
+
+    #[test]
+    fn only_a_delete_into_the_bin_is_allowed() {
+        assert!(!allow_delete(0));
+        assert!(allow_delete(128));
+        assert!(allow_delete(128 | 4));
+        assert!(!allow_delete(4));
+    }
+
+    #[test]
+    fn recycle_mode_moves_to_the_bin_and_too_big_deletes_nothing() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("fake-recycle-bin")).unwrap();
+        write(&root.join("p/node_modules/a.bin"), 100);
+        assert_eq!(counted(&root.join("p/node_modules"), 100, Mode::Recycle), CleanOutcome::Recycled { bytes: 100 });
+        assert!(!root.join("p/node_modules").exists());
+        assert_eq!(fs::read_dir(root.join("fake-recycle-bin")).unwrap().count(), 1, "in the bin");
+
+        write(&root.join("q/big/TOO_BIG_FOR_BIN"), 100);
+        assert_eq!(counted(&root.join("q/big"), 100, Mode::Recycle), CleanOutcome::Failed { reason: TOO_BIG.into() });
+        assert!(root.join("q/big/TOO_BIG_FOR_BIN").exists(), "never deleted permanently instead");
+    }
+
+    #[test]
+    fn recycle_mode_moves_aside_first_and_says_where_a_refused_copy_is() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("fake-recycle-bin")).unwrap();
+        write(&root.join("cache/x.bin"), 100);
+        assert_eq!(moved_aside(&root.join("cache"), 100, Mode::Recycle), CleanOutcome::Recycled { bytes: 100 });
+        assert!(!root.join("cache").exists());
+        write(&root.join("big/TOO_BIG_FOR_BIN"), 100);
+        match moved_aside(&root.join("big"), 100, Mode::Recycle) {
+            CleanOutcome::Failed { reason } => assert!(reason.contains("sweep-deleting"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!root.join("big").exists(), "moved aside, never half-done at its path");
     }
 }

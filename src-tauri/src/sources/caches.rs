@@ -553,11 +553,18 @@ pub struct CacheSource {
     user: SkipSet,
     tools: Box<dyn Tools>,
     procs: Box<dyn Processes>,
+    /// What Sweep deletes itself is deleted or recycled (Recycle Bin mode).
+    /// Tool cleans are never recycled.
+    mode: delete::Mode,
 }
 
 impl CacheSource {
     pub fn new(env: CacheEnv, user: SkipSet, tools: Box<dyn Tools>, procs: Box<dyn Processes>) -> Self {
-        CacheSource { env, user, tools, procs }
+        CacheSource { env, user, tools, procs, mode: delete::Mode::Permanent }
+    }
+
+    pub fn with_mode(self, mode: delete::Mode) -> Self {
+        CacheSource { mode, ..self }
     }
 
     pub fn standard(settings: &Settings) -> Self {
@@ -814,7 +821,7 @@ impl CacheSource {
             };
         }
         match &spec.tool {
-            None => delete::delete_moved_aside(path, m.bytes),
+            None => delete::moved_aside(path, m.bytes, self.mode),
             Some(t) => self.run_tool(spec, t, path, &c.canonical, m.bytes),
         }
     }
@@ -829,7 +836,7 @@ impl CacheSource {
                 if let Err(r) = safety::still_same_folder(path, canonical) {
                     return CleanOutcome::Skipped { reason: r.into() };
                 }
-                delete::delete_moved_aside(path, before)
+                delete::moved_aside(path, before, self.mode)
             } else {
                 CleanOutcome::Skipped {
                     reason: format!("{} is not installed; Sweep never deletes it by hand", t.program),
@@ -2158,5 +2165,19 @@ mod tests {
             CleanOutcome::Skipped { reason: "Not a known cache".into() }
         );
         assert!(root.join("Local/npm-cache/a").exists());
+    }
+
+    #[test]
+    fn recycle_mode_sends_folder_caches_to_the_bin_but_tools_still_clean() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("fake-recycle-bin")).unwrap();
+        let e = temp_env(&root);
+        write(&root.join("me/.gradle/caches/x.jar"), 10);
+        let (t, calls) = tools(ALL_TOOLS);
+        let src = source(&e, t, quiet()).with_mode(crate::delete::Mode::Recycle);
+        assert!(matches!(src.clean(&scanned(&e, "gradle"), false), CleanOutcome::Recycled { .. }));
+        assert!(!root.join("me/.gradle/caches").exists());
+        assert_eq!(fs::read_dir(root.join("fake-recycle-bin")).unwrap().count(), 1);
+        assert!(calls.lock().unwrap().is_empty());
     }
 }

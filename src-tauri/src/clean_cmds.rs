@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::clean;
+use crate::delete;
 use crate::reminder::{self, ScheduleState};
 use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
 use crate::git::GitCache;
@@ -211,9 +212,9 @@ impl AppState {
 
     /// The sources, built from the settings as stored right now; unreadable
     /// settings are an error. `git` is shared by every item of one clean.
-    fn sources_now(&self, git: &Arc<GitCache>) -> Result<Sources, String> {
+    fn sources_now(&self, git: &Arc<GitCache>, mode: delete::Mode) -> Result<Sources, String> {
         let s = self.settings()?;
-        Ok(sources::standard(&s, git.clone()))
+        Ok(sources::standard_with(&s, git.clone(), effective_mode(mode, &s)))
     }
 }
 
@@ -564,6 +565,7 @@ pub async fn clean(
     scan_id: String,
     ids: Vec<String>,
     dry_run: bool,
+    recycle: bool,
 ) -> Result<CleanResponse, String> {
     let st: Arc<AppState> = state.inner().clone();
     // Claim before reading the results, so no scan can replace them between
@@ -583,12 +585,15 @@ pub async fn clean(
         // The mode the user confirmed, or dry run if settings say so: a
         // mismatch can only make the clean safer.
         let dry = dry_run || settings.dry_run;
+        // The mode the user confirmed, or Recycle Bin if settings say so (now
+        // or when an item's sources are built): only ever the safer one.
+        let mode = effective_mode(if recycle { delete::Mode::Recycle } else { delete::Mode::Permanent }, &settings);
         // Exclusions are read again per item: one added mid-clean counts.
         let history = HistoryLog::new(&st.store);
         // Returned with the results, not sent as events: an event could
         // arrive after the reply and never be shown.
         let notes = Mutex::new(Vec::new());
-        let results = clean::run_clean(&cands, &|git: &Arc<GitCache>| st.sources_now(git), &stop, dry, &|r| {
+        let results = clean::run_clean(&cands, &|git: &Arc<GitCache>| st.sources_now(git, mode), &stop, dry, &|r| {
             if let Some(note) = history.record(&history_path(&cands, &r.id), r, dry) {
                 notes.lock().unwrap_or_else(|e| e.into_inner()).push(note);
             }
@@ -606,7 +611,9 @@ pub async fn clean(
             last.as_mut().map(|scan| {
                 for r in &results {
                     match &r.outcome {
-                        CleanOutcome::Freed { .. } => scan.candidates.retain(|c| c.id != r.id),
+                        CleanOutcome::Freed { .. } | CleanOutcome::Recycled { .. } => {
+                            scan.candidates.retain(|c| c.id != r.id)
+                        }
                         CleanOutcome::Partial { freed, .. } => {
                             if let Some(c) = scan.candidates.iter_mut().find(|c| c.id == r.id) {
                                 c.size = c.size.map(|s| s.saturating_sub(*freed));
@@ -627,6 +634,15 @@ pub async fn clean(
     })
     .await
     .map_err(|e| format!("clean task failed: {e}"))
+}
+
+/// The safer of the confirmed mode and the settings: Recycle Bin wins.
+fn effective_mode(confirmed: delete::Mode, settings: &Settings) -> delete::Mode {
+    if confirmed == delete::Mode::Recycle || settings.recycle {
+        delete::Mode::Recycle
+    } else {
+        delete::Mode::Permanent
+    }
 }
 
 /// What is running now: a UI reloaded mid-scan attaches to the running
@@ -757,7 +773,7 @@ mod tests {
         let (s, st) = state_with(r);
         let git = Arc::new(GitCache::default());
         let excluded = |st: &AppState| {
-            let srcs = st.sources_now(&git).unwrap();
+            let srcs = st.sources_now(&git, delete::Mode::Permanent).unwrap();
             sources::source_for(&srcs, c.kind).unwrap().excluded_now(&c)
         };
         assert!(!excluded(&st));
@@ -768,7 +784,7 @@ mod tests {
         // Unreadable settings: an error, never "no exclusions".
         std::fs::remove_file(s.path().join("settings.json")).unwrap();
         std::fs::create_dir(s.path().join("settings.json")).unwrap();
-        assert!(st.sources_now(&git).is_err());
+        assert!(st.sources_now(&git, delete::Mode::Permanent).is_err());
     }
 
     #[test]
@@ -1082,5 +1098,15 @@ mod tests {
         let r = run_on(ScanOrigin::Daily, || sweep::run_scan(&input, &AtomicBool::new(false), &NoSink));
         assert!(r.candidates[0].pre_ticked, "setup: pre-ticked");
         assert!(root.join("p/node_modules/a.bin").exists(), "a background scan never deletes");
+    }
+
+    #[test]
+    fn the_recycle_bin_wins_over_a_permanent_delete() {
+        let on = Settings { recycle: true, ..Settings::default() };
+        let off = Settings::default();
+        assert_eq!(effective_mode(delete::Mode::Permanent, &off), delete::Mode::Permanent);
+        assert_eq!(effective_mode(delete::Mode::Recycle, &off), delete::Mode::Recycle, "confirmed");
+        assert_eq!(effective_mode(delete::Mode::Permanent, &on), delete::Mode::Recycle, "turned on since");
+        assert_eq!(effective_mode(delete::Mode::Recycle, &on), delete::Mode::Recycle);
     }
 }

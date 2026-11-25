@@ -25,6 +25,9 @@ pub struct Settings {
     /// Remind (toast) once the pre-ticked total reaches this many GB (GiB,
     /// as the UI shows sizes). At least 1.
     pub reminder_gb: u32,
+    /// Move what Sweep deletes itself to the Recycle Bin instead of deleting
+    /// it permanently (spec: delete mode; permanent by default).
+    pub recycle: bool,
 }
 
 impl Default for Settings {
@@ -37,6 +40,7 @@ impl Default for Settings {
             dry_run: false,
             autostart: true,
             reminder_gb: 20,
+            recycle: false,
         }
     }
 }
@@ -311,6 +315,7 @@ mod tests {
         assert_eq!(v.age_days, 7);
         assert!(v.autostart);
         assert_eq!(v.reminder_gb, 20);
+        assert!(!v.recycle, "permanent by default");
     }
 
     #[test]
@@ -387,6 +392,7 @@ mod tests {
             dry_run: true,
             autostart: false,
             reminder_gb: 5,
+            recycle: true,
         }
         .cleaned()
         .unwrap();
@@ -395,6 +401,7 @@ mod tests {
         assert_eq!(v.path_exclusions, vec![r"D:\x".to_string()]);
         assert_eq!((v.age_days, v.dry_run), (7, true));
         assert_eq!((v.autostart, v.reminder_gb), (false, 5));
+        assert!(v.recycle);
     }
 
     #[test]

@@ -407,11 +407,17 @@ pub struct AndroidSource {
     /// The user's exclusions only: these folders sit in tool areas by design.
     user: SkipSet,
     procs: Box<dyn Processes>,
+    /// Delete or recycle (Recycle Bin mode).
+    mode: delete::Mode,
 }
 
 impl AndroidSource {
     pub fn new(env: AndroidEnv, user: SkipSet, procs: Box<dyn Processes>) -> Self {
-        AndroidSource { env, user, procs }
+        AndroidSource { env, user, procs, mode: delete::Mode::Permanent }
+    }
+
+    pub fn with_mode(self, mode: delete::Mode) -> Self {
+        AndroidSource { mode, ..self }
     }
 
     pub fn standard(settings: &Settings) -> Self {
@@ -642,7 +648,7 @@ impl AndroidSource {
         }
         // Where the folder is, as a key that still works once it's gone.
         let place = place_key(path);
-        let outcome = delete::delete_moved_aside(path, m.bytes);
+        let outcome = delete::moved_aside(path, m.bytes, self.mode);
         // An emulator's `.ini` goes once its folder has left its place (a
         // partial delete moved it aside too), if the `.ini` still names it.
         let gone = fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
@@ -654,13 +660,23 @@ impl AndroidSource {
             let still_ours = self.env.avd_dir().is_some_and(|dir| {
                 is_plain_file(ini) && ini_target(ini, &dir).and_then(|t| place_key(&t)) == place
             });
-            if still_ours && fs::remove_file(ini).is_err() {
+            if !still_ours {
+                continue;
+            }
+            let removed = match self.mode {
+                delete::Mode::Permanent => fs::remove_file(ini).is_ok(),
+                delete::Mode::Recycle => matches!(delete::recycle(ini, 0), CleanOutcome::Recycled { .. }),
+            };
+            if !removed {
                 left.push(ini.display().to_string());
             }
         }
         match (outcome, left.is_empty()) {
             (o, true) => o,
-            (CleanOutcome::Freed { bytes } | CleanOutcome::Partial { freed: bytes, .. }, false) => CleanOutcome::Partial {
+            (
+                CleanOutcome::Freed { bytes } | CleanOutcome::Recycled { bytes } | CleanOutcome::Partial { freed: bytes, .. },
+                false,
+            ) => CleanOutcome::Partial {
                 freed: bytes,
                 reason: format!("The emulator's settings file couldn't be removed: {}", left.join(", ")),
             },
@@ -1285,5 +1301,17 @@ mod tests {
         let image_row = scanned(&src, "android:system-image:android-30/default/x86");
         assert!(matches!(src.clean(&image_row, false), CleanOutcome::Freed { .. }));
         assert!(!img.exists());
+    }
+
+    #[test]
+    fn recycle_mode_sends_an_avd_and_its_ini_to_the_bin() {
+        let (_t, root) = tmp();
+        fs::create_dir_all(root.join("fake-recycle-bin")).unwrap();
+        let f = avd(&root, "a", "a", "x");
+        let src = source(&root).with_mode(delete::Mode::Recycle);
+        let c = scanned(&src, "android:avd:a");
+        assert!(matches!(src.clean(&c, false), CleanOutcome::Recycled { .. }));
+        assert!(!f.exists() && !avd_dir(&root).join("a.ini").exists());
+        assert_eq!(fs::read_dir(root.join("fake-recycle-bin")).unwrap().count(), 2, "folder and .ini");
     }
 }

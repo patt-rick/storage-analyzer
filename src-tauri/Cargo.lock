@@ -3559,6 +3559,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

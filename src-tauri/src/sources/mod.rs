@@ -72,15 +72,23 @@ pub fn source_for(sources: &[Box<dyn Source>], kind: CandidateKind) -> Option<&d
 /// Docker and Android are checked whatever the roots are. `git` is shared by every build
 /// during one clean (`Arc::default()` for a scan).
 pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
+    standard_with(settings, git, crate::delete::Mode::Permanent)
+}
+
+/// `standard`, deleting or recycling what Sweep deletes itself (`mode`).
+pub fn standard_with(settings: &Settings, git: Arc<GitCache>, mode: crate::delete::Mode) -> Sources {
     let srcs: Sources = vec![
-        Box::new(project::ProjectSource::new(
-            settings.roots.iter().map(PathBuf::from).collect(),
-            SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
-            git,
-        )),
-        Box::new(caches::CacheSource::standard(settings)),
+        Box::new(
+            project::ProjectSource::new(
+                settings.roots.iter().map(PathBuf::from).collect(),
+                SkipSet::standard(&settings.path_exclusions, &settings.name_exclusions),
+                git,
+            )
+            .with_mode(mode),
+        ),
+        Box::new(caches::CacheSource::standard(settings).with_mode(mode)),
         Box::new(docker::DockerSource::standard()),
-        Box::new(android::AndroidSource::standard(settings)),
+        Box::new(android::AndroidSource::standard(settings).with_mode(mode)),
     ];
     debug_assert!(one_source_per_kind(&srcs), "every kind needs exactly one source");
     srcs

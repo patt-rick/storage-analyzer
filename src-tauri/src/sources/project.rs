@@ -309,11 +309,17 @@ pub struct ProjectSource {
     skip: SkipSet,
     /// Repo facts, cached for one scan or shared by every item of one clean.
     git: Arc<GitCache>,
+    /// Delete or recycle (Recycle Bin mode).
+    mode: delete::Mode,
 }
 
 impl ProjectSource {
     pub fn new(roots: Vec<PathBuf>, skip: SkipSet, git: Arc<GitCache>) -> Self {
-        ProjectSource { roots, skip, git }
+        ProjectSource { roots, skip, git, mode: delete::Mode::Permanent }
+    }
+
+    pub fn with_mode(self, mode: delete::Mode) -> Self {
+        ProjectSource { mode, ..self }
     }
 }
 
@@ -426,7 +432,7 @@ impl Source for ProjectSource {
         if dry_run {
             return CleanOutcome::DryRun { bytes: m.bytes, note: None };
         }
-        delete::delete_counted(path, m.bytes)
+        delete::counted(path, m.bytes, self.mode)
     }
 }
 
