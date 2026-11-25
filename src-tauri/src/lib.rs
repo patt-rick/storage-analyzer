@@ -18,6 +18,7 @@ mod rules;
 mod running;
 mod safety;
 mod scan;
+mod schedule;
 mod size;
 mod sources;
 mod store;
@@ -71,6 +72,7 @@ pub fn run() {
                     tray::show_pause(&handle, s.paused(model::now_secs()));
                     tray::show_total(&handle, s.last_total);
                 }
+                schedule::start(handle.clone());
             });
             // A start at sign-in (`--background`) creates no window at all.
             let args = std::env::args_os().map(|a| a.to_string_lossy().into_owned());

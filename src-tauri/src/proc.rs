@@ -129,7 +129,6 @@ thread_local! {
 }
 
 /// Programs this thread starts from now on run below normal priority.
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 pub fn mark_background_thread() {
     BACKGROUND.with(|b| b.set(true));
 }

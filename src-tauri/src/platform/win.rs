@@ -37,7 +37,6 @@ pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 /// Put the calling thread in background mode (low CPU, I/O and memory
 /// priority) for the rest of its life. `false` if Windows refused (e.g. it
 /// already is).
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 pub fn enter_background_mode() -> bool {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok()

@@ -11,7 +11,6 @@ pub const MAIN: &str = "main";
 /// A build is under way: a second open must not build a second window.
 static BUILDING: AtomicBool = AtomicBool::new(false);
 
-#[allow(dead_code)] // step 3: used from Task 8
 pub fn is_open(app: &AppHandle) -> bool {
     app.get_webview_window(MAIN).is_some()
 }

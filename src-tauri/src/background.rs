@@ -6,12 +6,10 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 /// Half the cores, at least 1, at most 4: a background scan shares the
 /// machine (and its memory) with whatever the user is doing.
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 fn workers() -> usize {
     std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 pub fn pool() -> Result<ThreadPool, String> {
     ThreadPoolBuilder::new()
         .num_threads(workers())

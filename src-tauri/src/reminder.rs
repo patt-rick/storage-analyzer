@@ -6,32 +6,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Candidate;
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 pub const HOUR: i64 = 3_600;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 pub const DAY: i64 = 24 * HOUR;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 pub const WEEK: i64 = 7 * DAY;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// Sizes in reminders are GiB, as the UI's `humanSize` shows them.
 pub const GIB: u64 = 1 << 30;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// A reminder repeats once the total has grown by this much (spec: 5 GB).
 pub const GROWTH: u64 = 5 * GIB;
-#[allow(dead_code)] // step 3: used from Task 8
 /// The first check after start: a sign-in is busy (Decision 4).
 pub const FIRST_CHECK_SECS: i64 = 2 * 60;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// How often the scheduler checks when nothing is due sooner.
 pub const CHECK_SECS: i64 = HOUR;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// How soon a due scan that had to wait is tried again.
 pub const RETRY_SECS: i64 = 10 * 60;
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// `paused_until` for "until I resume".
 pub const UNTIL_RESUMED: i64 = i64::MAX;
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 /// `%APPDATA%\Sweep\schedule.json`. Kept apart from `settings.json`, which
 /// the Settings panel saves whole (Decision 2).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,13 +40,11 @@ pub struct ScheduleState {
 }
 
 impl ScheduleState {
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
     pub fn paused(&self, now: i64) -> bool {
         self.paused_until.is_some_and(|until| now < until)
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// What the scheduler does next.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
@@ -65,7 +53,6 @@ pub enum Step {
     Wait(i64),
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// Is a daily scan due, and may it run now? `window_open`: the user is
 /// looking at the results (Decision 5). `busy`: a scan or clean is running,
 /// or Sweep is quitting.
@@ -84,7 +71,6 @@ pub fn next_step(now: i64, last_scan_at: Option<i64>, window_open: bool, busy: b
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
 /// What reminders and the tray count: eligible, pre-ticked rows.
 pub fn pre_ticked_total(cands: &[Candidate]) -> u64 {
     cands
@@ -94,13 +80,11 @@ pub fn pre_ticked_total(cands: &[Candidate]) -> u64 {
         .fold(0u64, u64::saturating_add)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// The reminder threshold in bytes (at least 1 GiB).
 pub fn threshold_bytes(gb: u32) -> u64 {
     u64::from(gb.max(1)) * GIB
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// Should `total` raise a reminder now? `Some(state to save)` if so (the
 /// reminder is recorded only when shown), `None` if not.
 pub fn remind(s: &ScheduleState, total: u64, threshold: u64, now: i64) -> Option<ScheduleState> {
@@ -114,7 +98,6 @@ pub fn remind(s: &ScheduleState, total: u64, threshold: u64, now: i64) -> Option
     again.then(|| ScheduleState { notified_total: Some(total), notified_at: Some(now), ..s.clone() })
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// Same text as the UI's `humanSize`: "1.5 KB", "34.0 GB", "150 GB".
 pub fn human_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -134,7 +117,6 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 /// The tray tooltip: the latest total, or just the name with no results.
 pub fn tooltip(total: Option<u64>) -> String {
     match total {
@@ -143,7 +125,6 @@ pub fn tooltip(total: Option<u64>) -> String {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
 pub fn toast_title(total: u64) -> String {
     format!("Sweep: {} reclaimable", human_size(total))
 }

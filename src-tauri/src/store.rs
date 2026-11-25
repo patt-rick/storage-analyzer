@@ -133,14 +133,12 @@ impl Store {
         save_json(&self.file("last-scan.json"), r)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
     /// The daily-scan and reminder record (`schedule.json`). Missing or
     /// corrupt (backed up) -> defaults; unreadable -> `Err`.
     pub fn load_schedule(&self) -> io::Result<crate::reminder::ScheduleState> {
         Ok(load_json(&self.file("schedule.json"))?.unwrap_or_default())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 6
     pub fn save_schedule(&self, s: &crate::reminder::ScheduleState) -> io::Result<()> {
         save_json(&self.file("schedule.json"), s)
     }

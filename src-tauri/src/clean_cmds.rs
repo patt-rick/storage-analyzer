@@ -136,13 +136,11 @@ impl AppState {
     }
 
     /// Nothing running and not quitting: a daily scan may start.
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
     pub fn is_idle(&self) -> bool {
         let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         *b == Busy::Idle && !self.quitting.load(Ordering::SeqCst)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
     pub fn schedule_state(&self) -> std::io::Result<ScheduleState> {
         let _g = self.schedule_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.store.load_schedule()
@@ -160,7 +158,6 @@ impl AppState {
 
     /// The pre-ticked total of the latest results, with the current
     /// exclusions applied (what the page would tick). `None`: no results.
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
     pub fn pre_ticked_total(&self) -> Result<Option<u64>, String> {
         Ok(self.results()?.map(|r| reminder::pre_ticked_total(&r.candidates)))
     }
@@ -260,6 +257,7 @@ struct CleanEndOnDrop {
 impl Drop for CleanEndOnDrop {
     fn drop(&mut self) {
         let _ = self.app.emit("clean-done", ());
+        crate::tray::refresh_total(&self.app);
         if self.st.quit_after_clean() {
             self.app.exit(0);
         }
@@ -461,7 +459,6 @@ pub enum ScanOrigin {
     /// The page's Rescan (or its open-time rescan of stale results).
     User,
     /// "Rescan now" in the tray, with the window closed.
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
     Tray,
     /// The scheduler's once-a-day scan.
     Daily,
@@ -470,7 +467,6 @@ pub enum ScanOrigin {
 /// What `on_end` hears once the scan's state is Idle again and `scan-done`
 /// is out.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // step 3: used from Task 8
 pub struct ScanEnd {
     pub origin: ScanOrigin,
     pub cancelled: bool,
@@ -542,8 +538,7 @@ pub fn start_scan(
 /// arrive before this call returns).
 #[tauri::command(async)]
 pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
-    // Task 8 replaces this no-op with `schedule::scan_ended`.
-    start_scan(app, state.inner().clone(), scan_id, ScanOrigin::User, |_, _, _| {})
+    start_scan(app, state.inner().clone(), scan_id, ScanOrigin::User, crate::schedule::scan_ended)
 }
 
 #[tauri::command]

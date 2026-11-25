@@ -1,5 +1,5 @@
-//! Tray icon and menu (spec: Background): Open, Pause reminders (24 h /
-//! until resumed), Resume, Quit. A left click opens the window. The tooltip
+//! Tray icon and menu (spec: Background): Open, Rescan now, Pause
+//! reminders (24 h / until resumed), Resume, Quit. A left click opens the window. The tooltip
 //! shows the pre-ticked total of the latest results.
 
 use std::sync::Arc;
@@ -23,6 +23,7 @@ pub struct PauseItems {
 
 pub fn build(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Sweep", true, None::<&str>)?;
+    let rescan = MenuItem::with_id(app, "rescan", "Rescan now", true, None::<&str>)?;
     let day = MenuItem::with_id(app, "pause-day", "Pause reminders for 24 hours", true, None::<&str>)?;
     let forever = MenuItem::with_id(app, "pause-forever", "Pause reminders until I resume", true, None::<&str>)?;
     let resume = MenuItem::with_id(app, "resume", "Resume reminders", false, None::<&str>)?;
@@ -31,6 +32,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
         app,
         &[
             &open,
+            &rescan,
             &PredefinedMenuItem::separator(app)?,
             &day,
             &forever,
@@ -60,6 +62,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => crate::window::open(app),
+        "rescan" => crate::schedule::rescan_now(app),
         "pause-day" => set_pause(app, Some(now_secs() + DAY)),
         "pause-forever" => set_pause(app, Some(UNTIL_RESUMED)),
         "resume" => set_pause(app, None),
@@ -106,7 +109,6 @@ fn quit(app: &AppHandle) {
 /// After a scan or clean (the results are in memory then): recount the
 /// pre-ticked total, keep it as `lastTotal` and show it. Off the calling
 /// thread: the save syncs to disk.
-#[allow(dead_code)] // step 3: used from Task 8
 pub fn refresh_total(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
