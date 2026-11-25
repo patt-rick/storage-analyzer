@@ -85,6 +85,18 @@ first, so an SDK part is never left half-deleted), and an emulator together
 with the `.ini` files that point at it. Android Studio's SDK Manager can
 install images and build-tools again.
 
+## Explore tab
+
+The **Explore** tab is the storage analyzer Sweep grew from. Pick a drive (or
+choose a folder), Scan, then browse: a folder list you can open folders in, a
+treemap (click a folder tile to open it), **Largest files** and **By type**.
+Right-click anything to show it in Explorer. **Exclusions** skips Windows
+system files (on by default) and any names you list (`*` and `?` allowed).
+
+Explore keeps every file of the scan in memory while the window is open, so a
+whole drive takes a while and needs a few hundred MB. Closing the window stops
+a running scan and frees all of it; Sweep stays small in the tray.
+
 ## Tray and reminders
 
 Sweep lives in the tray. Closing the window closes only the window: scans and
