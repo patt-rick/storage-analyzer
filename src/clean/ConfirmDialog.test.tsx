@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { cacheCand, cand } from "./testData";
+import { cacheCand, cand, dockerCand } from "./testData";
 import { humanSize } from "../format";
 
 const items = [
@@ -215,4 +215,50 @@ test("the dialog is described by its explanatory paragraphs", () => {
   expect(text).toContain("permanently deleted");
   expect(text).toContain("own tool");
   expect(text).toContain("only pruned");
+});
+
+test("Docker items are listed with what goes and how", () => {
+  render(
+    <ConfirmDialog
+      items={[
+        dockerCand({ id: "docker:container:abc", folder: "demo-mysql", size: 1000 }),
+        dockerCand({
+          id: "docker:unused-images",
+          folder: "Unused tagged images",
+          size: 2000,
+          docker: {
+            context: "desktop-linux",
+            endpoint: "npipe:////./pipe/x",
+            items: [
+              { id: "sha256:1", labels: ["node:24-alpine"] },
+              { id: "sha256:2", labels: ["app:v1", "app:latest"] },
+            ],
+          },
+        }),
+        dockerCand({
+          id: "docker:dangling-images",
+          folder: "Dangling images",
+          size: 3000,
+          docker: { context: "desktop-linux", endpoint: "npipe:////./pipe/x", items: [{ id: "sha256:3", labels: ["333333333333"] }] },
+        }),
+      ]}
+      dryRun={false}
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  const dialog = screen.getByRole("dialog");
+  expect(screen.getByText(`demo-mysql · ${humanSize(1000)}`)).toBeTruthy();
+  expect(screen.getByText("node:24-alpine")).toBeTruthy();
+  expect(screen.getByText("app:v1, app:latest")).toBeTruthy();
+  expect(screen.getByText("333333333333")).toBeTruthy();
+  expect(dialog.getAttribute("aria-describedby")!.split(" ").length).toBe(2);
+  expect(dialog.textContent).toContain("stopped containers first, then images by the exact ids listed here");
+  expect(dialog.textContent).toContain("its volumes stay");
+  expect(dialog.textContent).toContain("shrinks only after it is compacted");
+});
+
+test("a dry run doesn't explain how Docker items go", () => {
+  render(<ConfirmDialog items={[dockerCand({ id: "docker:build-cache" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByRole("dialog").textContent).not.toContain("compacted");
 });

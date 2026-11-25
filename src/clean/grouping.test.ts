@@ -1,5 +1,5 @@
-import { groupCandidates, flatten, noun, totals } from "./grouping";
-import { cacheCand, cand } from "./testData";
+import { DOCKER_GROUP, DOCKER_KEY, groupCandidates, flatten, noun, totals } from "./grouping";
+import { cacheCand, cand, dockerCand } from "./testData";
 
 const items = [
   cand({ id: "1", project: "C:\\a", folder: "node_modules", size: 5 }),
@@ -56,4 +56,14 @@ test("noun says folders until caches are in", () => {
   expect(noun([cand({ id: "a" }), cand({ id: "b" })])).toBe("folders");
   expect(noun([cand({ id: "a" }), cacheCand({ id: "cache:npm" })])).toBe("items");
   expect(noun([cacheCand({ id: "cache:npm" })], 1)).toBe("item");
+});
+
+test("Docker rows form one group in both views", () => {
+  const rows = [
+    dockerCand({ id: "docker:build-cache", size: 5 }),
+    dockerCand({ id: "docker:unused-images", folder: "Unused tagged images", size: 7 }),
+  ];
+  expect(groupCandidates(rows, "kind").map((x) => [x.key, x.label, x.total])).toEqual([[DOCKER_KEY, DOCKER_GROUP, 12]]);
+  expect(groupCandidates(rows, "project").map((x) => [x.key, x.total])).toEqual([["Docker", 12]]);
+  expect(noun(rows)).toBe("items");
 });

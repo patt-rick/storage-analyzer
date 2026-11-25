@@ -28,3 +28,17 @@ export function cacheCand(over: Partial<Candidate> & { id: string }): Candidate 
     ...over,
   });
 }
+export function dockerCand(over: Partial<Candidate> & { id: string }): Candidate {
+  const folder = over.folder ?? "Build cache";
+  return cand({
+    kind: "docker",
+    path: `Docker (desktop-linux): ${folder}`,
+    folder,
+    project: "Docker",
+    badge: "notApplicable",
+    lastTouched: null,
+    canonical: "",
+    docker: { context: "desktop-linux", endpoint: "npipe:////./pipe/x", items: [] },
+    ...over,
+  });
+}

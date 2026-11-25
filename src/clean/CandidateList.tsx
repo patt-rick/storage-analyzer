@@ -108,9 +108,9 @@ function ItemRow(props: {
   onContextMenu: (c: Candidate, x: number, y: number) => void;
 }) {
   const { c } = props;
-  // A cache is named by its label; a project folder by whichever of folder
-  // and project the grouping doesn't already show.
-  const named = c.kind === "cache" || props.groupBy === "project";
+  // A cache or Docker row is named by its label; a project folder by
+  // whichever of folder and project the grouping doesn't already show.
+  const named = c.kind !== "projectFolder" || props.groupBy === "project";
   const title = named ? c.folder : c.project;
   const subId = useId();
   // Eligible rows show why they are (not) ticked and any note; ineligible rows lead with the reason.

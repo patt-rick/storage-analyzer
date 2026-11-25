@@ -219,7 +219,7 @@ export function CleanView() {
   const dryRunNotes = summary?.results.filter((r) => r.outcome.status === "dryRun" && r.outcome.note) ?? [];
   const itemLabel = (id: string) => {
     const item = summary?.items.find((c) => c.id === id);
-    return item ? (item.kind === "cache" ? item.folder : item.path) : id;
+    return item ? (item.kind === "projectFolder" ? item.path : item.folder) : id;
   };
   const shownError = error ?? scan.error;
 
@@ -297,7 +297,10 @@ export function CleanView() {
         now={now}
         onToggle={scan.toggle}
         onToggleGroup={scan.setGroup}
-        onContextMenu={(c, x, y) => setMenu({ c, x, y })}
+        onContextMenu={(c, x, y) => {
+          // Docker rows have no folder to reveal or exclude.
+          if (c.kind !== "docker") setMenu({ c, x, y });
+        }}
       />
 
       <div className="footer">

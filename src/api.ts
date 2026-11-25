@@ -2,7 +2,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type GitBadge = "clean" | "dirty" | "noGit" | "unknown" | "notApplicable";
-export type CandidateKind = "projectFolder" | "cache";
+export type CandidateKind = "projectFolder" | "cache" | "docker";
+
+/** One image or container a Docker row stands for. */
+export interface DockerItem {
+  id: string;
+  /** Image tags (a dangling image: its short id), or a container's name. */
+  labels: string[];
+}
+
+/** A Docker row's engine and exactly what the confirm dialog lists. */
+export interface DockerRef {
+  context: string;
+  endpoint: string;
+  items: DockerItem[];
+}
 
 export interface Candidate {
   id: string;
@@ -19,6 +33,8 @@ export interface Candidate {
   preTicked: boolean;
   tickReason: string | null;
   canonical: string;
+  /** Docker rows only. */
+  docker?: DockerRef | null;
 }
 
 export interface ScanResult {

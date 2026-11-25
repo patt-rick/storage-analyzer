@@ -2,7 +2,7 @@ import { useId } from "react";
 import { createPortal } from "react-dom";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
-import { CACHE_KEY, groupCandidates, noun } from "./grouping";
+import { CACHE_KEY, DOCKER_KEY, groupCandidates, noun } from "./grouping";
 import { useModal } from "./useModal";
 
 interface Props {
@@ -24,6 +24,7 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const toolId = useId();
   const handId = useId();
   const pnpmId = useId();
+  const dockerId = useId();
   const total = items.reduce((s, c) => s + (c.size ?? 0), 0);
   const unmeasured = items.filter((c) => c.size == null).length;
   const kinds = groupCandidates(items, "kind");
@@ -32,7 +33,11 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const hasTool = !dryRun && caches.some((c) => !deletedByHand(c));
   const hasByHand = !dryRun && caches.some(deletedByHand);
   const hasPnpm = !dryRun && caches.some((c) => c.id === "cache:pnpm");
-  const described = [mainId, hasTool && toolId, hasByHand && handId, hasPnpm && pnpmId].filter(Boolean).join(" ");
+  const docker = items.filter((c) => c.kind === "docker").sort((a, b) => (b.size ?? -1) - (a.size ?? -1));
+  const hasDocker = !dryRun && docker.length > 0;
+  const described = [mainId, hasTool && toolId, hasByHand && handId, hasPnpm && pnpmId, hasDocker && dockerId]
+    .filter(Boolean)
+    .join(" ");
 
   const modalRef = useModal(onCancel);
 
@@ -61,6 +66,13 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
             pnpm's store is only pruned: it frees what no project uses, which may be much less than its size.
           </p>
         )}
+        {hasDocker && (
+          <p id={dockerId}>
+            Docker items are removed with docker itself, one at a time: stopped containers first, then images by the
+            exact ids listed here, then the build cache. A removed container can't be restored; its volumes stay.
+            Docker Desktop's disk file shrinks only after it is compacted.
+          </p>
+        )}
         <ul>
           {kinds.map((g) => (
             <li key={g.key}>
@@ -70,6 +82,27 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
                   {caches.map((c) => (
                     <li key={c.id}>{`${c.folder} · ${c.size == null ? "not yet measured" : humanSize(c.size)}`}</li>
                   ))}
+                </ul>
+              )}
+              {g.key === DOCKER_KEY && (
+                <ul>
+                  {docker.map((c) => {
+                    // Images are listed by what they are removed as: tags, or a
+                    // dangling image's short id. A container is the row itself.
+                    const images = c.id.startsWith("docker:container:") ? [] : (c.docker?.items ?? []);
+                    return (
+                      <li key={c.id}>
+                        {`${c.folder} · ${c.size == null ? "not yet measured" : humanSize(c.size)}`}
+                        {images.length > 0 && (
+                          <ul>
+                            {images.map((i) => (
+                              <li key={i.id}>{i.labels.join(", ")}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </li>

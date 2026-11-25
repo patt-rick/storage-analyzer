@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Candidate, CleanItemResult, CleanResponse, Settings } from "../api";
 import { humanSize } from "../format";
 import { CleanView, cleanSummary } from "./CleanView";
-import { cacheCand, cand } from "./testData";
+import { cacheCand, cand, dockerCand } from "./testData";
 
 const h = vi.hoisted(() => ({
   api: {
@@ -390,4 +390,16 @@ test("Rescan now in the tray is ignored while a clean runs", async () => {
   act(() => h.rescan!());
   expect(h.scan!.start).not.toHaveBeenCalled();
   await act(async () => finish({ results: [], notes: [] }));
+});
+
+test("a Docker row offers no right-click menu (no folder to reveal or exclude)", async () => {
+  fakeScan([dockerCand({ id: "docker:build-cache", size: 1000 }), cand({ id: "a", size: 1000 })], []);
+  render(<CleanView />);
+  const box = await screen.findByRole("checkbox", { name: "Build cache" });
+  fireEvent.contextMenu(box.parentElement!);
+  expect(screen.queryByRole("menu")).toBeNull();
+  // A folder row still has it.
+  const [folder] = await screen.findAllByRole("checkbox", { name: "node_modules" });
+  fireEvent.contextMenu(folder.parentElement!);
+  expect(screen.getByRole("menu")).toBeTruthy();
 });

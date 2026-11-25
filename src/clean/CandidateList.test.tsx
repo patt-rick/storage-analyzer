@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { CandidateList } from "./CandidateList";
 import { SummaryBar } from "./SummaryBar";
 import { flatten, groupCandidates, totals } from "./grouping";
-import { cacheCand, cand } from "./testData";
+import { cacheCand, cand, dockerCand } from "./testData";
 import { humanSize } from "../format";
 
 beforeAll(() => {
@@ -104,4 +104,21 @@ test("a cache row is named by its label in both groupings and shows no git badge
     expect(screen.queryByText(/git/)).toBeNull();
     unmount();
   }
+});
+
+test("a Docker row is named by its label in the kind view", () => {
+  const c = dockerCand({ id: "docker:container:abc", folder: "demo-mysql", note: "Stopped container · image mysql:8.0" });
+  render(
+    <CandidateList
+      rows={flatten(groupCandidates([c], "kind"))}
+      groupBy="kind"
+      selection={new Set()}
+      now={0}
+      onToggle={() => {}}
+      onToggleGroup={() => {}}
+      onContextMenu={() => {}}
+    />,
+  );
+  expect(screen.getByRole("checkbox", { name: "demo-mysql" })).toBeTruthy();
+  expect(screen.getByText("Stopped container · image mysql:8.0")).toBeTruthy();
 });
