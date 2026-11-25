@@ -118,3 +118,26 @@
   - Live background scan (the step-4 method: back up `schedule.json`, backdate `lastScanAt`, start with `--background`). Expect exactly one Android row, `android:build-tools:35.0.0`, eligible, unticked, about 139 MB. Restore `schedule.json` afterwards.
   - Opus review of the finished work, folded in.
   - Update the memory progress note.
+
+## Opus plan review (2026-11-25, against `f817ef7`) and how it was folded in
+
+The review found 2 critical, 4 high and 4 medium problems, all in the AVD and system-image rules. The build follows these decisions instead of Decisions 3, 4, 5 and 8 above where they differ.
+
+- **Critical: `avdmanager delete avd -n <name>` deletes whatever folder `<name>.ini`'s `path=` names**, even outside the AVD dir. **Also critical: the `.ini` name, not the folder name, is the AVD's name** (a rename keeps the old folder).
+  - **Decision changed:** Sweep never runs `avdmanager`. It deletes the AVD itself, as the spec's own fallback ("else delete both"): the `.avd` folder moved aside, then every plain-file `.ini` in the AVD dir whose `path=`/`path.rel=` resolves to that folder.
+  - This also removes the high finding (Java's file API follows junctions) and the medium one (`JAVA_OPTS` can redirect the tool).
+- **AVDs are found from both sides.**
+  - Every `<x>.avd` folder directly in the AVD dir that holds a `config.ini` is a row.
+  - Its name is the stem of the one `.ini` pointing at it; with no `.ini`, it is an orphan named after the folder.
+  - Two or more `.ini` files pointing at one folder: refused, "Several emulators point at this folder".
+  - AVD folders outside the AVD dir are never offered.
+- **High: the "unused system image" rule now counts every AVD.** That means every `.ini`'s target folder, wherever it is, plus orphan folders. Any `.ini` or `config.ini` that can't be read or parsed (including an `.ini` whose folder is missing) means no system-image rows.
+  - `image.sysdir.1`/`.2` are resolved: relative to the SDK, absolute as is.
+  - No `image.sysdir.*`: the image is derived from `target`/`tag.id`/`abi.type`. If those are missing or not plain names (e.g. an add-on target `Google Inc.:…`), there are no system-image rows.
+- **High: other AVD homes.** No system-image rows while `ANDROID_PREFS_ROOT` or `ANDROID_SDK_HOME` is set: the tools may keep the AVDs that matter elsewhere.
+- **Medium: running emulator.** A running `emulator.exe`, `emulator64-*` or `qemu-system-*` process refuses every AVD and system-image row. An unreadable process list counts as running.
+- **Medium: image folders must look like images.** A system image is `system-images\<api>\<tag>\<abi>` holding `source.properties` or `package.xml`, with neither file at `<tag>` or `<api>`. The old two-level layout is never offered. An AVD folder must hold `config.ini`.
+- **Medium: build-tools.** Kept: the newest stable release and every version newer than it, so a pre-release never costs the stable one. Two folders with the same version (`35.0`, `35.0.0`): neither offered.
+- **Low: `ANDROID_HOME` and `ANDROID_SDK_ROOT` both set and different:** no SDK rows (current tools refuse this too).
+- **Taken from "fine" notes:** a refused row gets an empty `canonical`, as for caches.
+- **Not taken:** reporting a moved-aside leftover's path in Partial (`delete_moved_aside` already reports its own outcome, as for caches).
