@@ -47,7 +47,7 @@ pub fn run() {
         // Closing mid-clean would stop deletes half-way: refuse and tell the UI.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Arc<AppState>>().blocks_close() {
+                if window.state::<Arc<AppState>>().blocks_exit() {
                     api.prevent_close();
                     let _ = window.emit("close-blocked", ());
                 }

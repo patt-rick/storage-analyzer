@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::clean;
+use crate::reminder::{self, ScheduleState};
 use crate::model::{now_secs, Candidate, CleanItemResult, CleanOutcome, ScanResult};
 use crate::git::GitCache;
 use crate::sources::{self, Sources};
@@ -31,9 +32,12 @@ pub struct AppState {
     cancel: Mutex<Arc<AtomicBool>>,
     /// Set by "Stop": the running clean starts no further item.
     clean_stop: Arc<AtomicBool>,
-    /// Set by "Stop after current items and close": close once the clean
-    /// has ended.
-    close_when_idle: AtomicBool,
+    /// Set by Quit during a clean: quit once the clean has ended.
+    quit_when_idle: AtomicBool,
+    /// Quit was chosen: no scan or clean may start any more.
+    quitting: AtomicBool,
+    /// Held for each load–change–save of `schedule.json`.
+    schedule_lock: Mutex<()>,
     /// The running scan's id (meaningful while `Scanning`).
     scan_id: Mutex<Option<String>>,
     /// `(done, total)` items of the running clean.
@@ -48,7 +52,9 @@ impl AppState {
             busy: Mutex::new(Busy::Idle),
             cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             clean_stop: Arc::new(AtomicBool::new(false)),
-            close_when_idle: AtomicBool::new(false),
+            quit_when_idle: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            schedule_lock: Mutex::new(()),
             scan_id: Mutex::new(None),
             clean_progress: Mutex::new((0, 0)),
             last: Mutex::new(None),
@@ -57,8 +63,12 @@ impl AppState {
 
     /// Set the state to `what` if Idle. The lock is returned held, so the
     /// caller can set what goes with the new state before anyone reads it.
+    /// Nothing starts once Quit was chosen (`quitting` is set under this lock).
     fn claim(&self, what: Busy) -> Result<std::sync::MutexGuard<'_, Busy>, String> {
         let mut b = self.busy.lock().unwrap();
+        if self.quitting.load(Ordering::SeqCst) {
+            return Err("Sweep is quitting".into());
+        }
         if *b != Busy::Idle {
             return Err("Sweep is busy; wait for the current scan or clean to finish".into());
         }
@@ -66,39 +76,95 @@ impl AppState {
         Ok(b)
     }
 
-    /// Closing the window mid-clean would end the app mid-delete; a scan
-    /// can be interrupted freely.
-    pub fn blocks_close(&self) -> bool {
+    /// Ending the process mid-clean would stop a delete half-way; a scan
+    /// can be interrupted freely. Closing the window never ends the process.
+    pub fn blocks_exit(&self) -> bool {
         *self.busy.lock().unwrap_or_else(|e| e.into_inner()) == Busy::Cleaning
     }
 
-    /// Stop the running clean after the items already started; with `close`,
-    /// also ask for the window to close once it has ended. `true` when
-    /// nothing blocks closing now (the caller closes right away).
+    /// Stop the running clean after the items already started; with `quit`,
+    /// also quit Sweep once it has ended, and refuse any new scan or clean
+    /// from now on. `true` when nothing blocks quitting now (the caller
+    /// exits right away).
     ///
     /// The flag is set before the busy state is read, and a clean sets Idle
-    /// before reading the flag (`close_after_clean`): whichever runs second
-    /// sees the other, so a close asked for as the clean ends is never lost.
-    fn request_stop(&self, close: bool) -> bool {
-        if close {
-            self.close_when_idle.store(true, Ordering::SeqCst);
+    /// before reading the flag (`quit_after_clean`): whichever runs second
+    /// sees the other, so a quit asked for as the clean ends is never lost.
+    fn request_stop(&self, quit: bool) -> bool {
+        if quit {
+            self.quit_when_idle.store(true, Ordering::SeqCst);
         }
         let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if quit {
+            // Under the busy lock: no claim can slip in after this.
+            self.quitting.store(true, Ordering::SeqCst);
+        }
         if *b == Busy::Cleaning {
             self.clean_stop.store(true, Ordering::SeqCst);
         }
-        // Closing now: the request is used up (a later clean mustn't close).
-        if close && *b != Busy::Cleaning {
-            self.close_when_idle.store(false, Ordering::SeqCst);
+        // Quitting now: the request is used up.
+        if quit && *b != Busy::Cleaning {
+            self.quit_when_idle.store(false, Ordering::SeqCst);
             return true;
         }
         false
     }
 
-    /// After a clean has ended (Idle already set): should the window close?
-    /// Takes the request, so it closes once.
-    fn close_after_clean(&self) -> bool {
-        self.close_when_idle.swap(false, Ordering::SeqCst)
+    /// After a clean has ended (Idle already set): should Sweep quit?
+    /// Takes the request, so it quits once.
+    fn quit_after_clean(&self) -> bool {
+        self.quit_when_idle.swap(false, Ordering::SeqCst)
+    }
+
+    /// Quit from the tray (Decision 6): a running scan is cancelled; a
+    /// running clean stops after the items already started and Sweep quits
+    /// when it ends. `true`: quit now.
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 7
+    pub fn request_quit(&self) -> bool {
+        self.cancel_scan();
+        self.request_stop(true)
+    }
+
+    /// May the process exit now (`RunEvent::ExitRequested`)? `code` is
+    /// `None` when the last window closed: never, Sweep stays in the tray.
+    /// With a code (Quit): never mid-clean (Decision 6).
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 7
+    pub fn exit_allowed(&self, code: Option<i32>) -> bool {
+        code.is_some() && !self.blocks_exit()
+    }
+
+    pub fn cancel_scan(&self) {
+        self.cancel.lock().unwrap_or_else(|e| e.into_inner()).store(true, Ordering::Relaxed);
+    }
+
+    /// Nothing running and not quitting: a daily scan may start.
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
+    pub fn is_idle(&self) -> bool {
+        let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        *b == Busy::Idle && !self.quitting.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
+    pub fn schedule_state(&self) -> std::io::Result<ScheduleState> {
+        let _g = self.schedule_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.store.load_schedule()
+    }
+
+    /// Load, change and save `schedule.json` under one lock (Decision 2).
+    /// Returns the state saved.
+    pub fn update_schedule(&self, change: impl FnOnce(&mut ScheduleState)) -> std::io::Result<ScheduleState> {
+        let _g = self.schedule_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.store.load_schedule()?;
+        change(&mut s);
+        self.store.save_schedule(&s)?;
+        Ok(s)
+    }
+
+    /// The pre-ticked total of the latest results, with the current
+    /// exclusions applied (what the page would tick). `None`: no results.
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
+    pub fn pre_ticked_total(&self) -> Result<Option<u64>, String> {
+        Ok(self.results()?.map(|r| reminder::pre_ticked_total(&r.candidates)))
     }
 
     /// `claim(Scanning)`, recording `id` as the running scan under the same
@@ -183,6 +249,22 @@ struct IdleOnDrop(Arc<AppState>);
 impl Drop for IdleOnDrop {
     fn drop(&mut self) {
         *self.0.busy.lock().unwrap_or_else(|e| e.into_inner()) = Busy::Idle;
+    }
+}
+
+/// Runs when a clean ends, after `IdleOnDrop` (declare it first so it drops
+/// last), panic or not, window or no window (Decision 7): tells every page
+/// the clean ended, and quits if Quit was chosen during it.
+struct CleanEndOnDrop {
+    app: AppHandle,
+    st: Arc<AppState>,
+}
+impl Drop for CleanEndOnDrop {
+    fn drop(&mut self) {
+        let _ = self.app.emit("clean-done", ());
+        if self.st.quit_after_clean() {
+            self.app.exit(0);
+        }
     }
 }
 
@@ -303,7 +385,7 @@ pub async fn get_results(state: State<'_, Arc<AppState>>) -> Result<Option<ScanR
 
 impl AppState {
     /// Settings, or a refusal: never defaults standing in for unread exclusions.
-    fn settings(&self) -> Result<Settings, String> {
+    pub(crate) fn settings(&self) -> Result<Settings, String> {
         self.store.load_settings().map_err(|_| SETTINGS_UNREADABLE.to_string())
     }
 
@@ -374,50 +456,101 @@ impl AppState {
     }
 }
 
-/// Start a scan with a caller-chosen id (so the UI can match events that
-/// arrive before this call returns).
-#[tauri::command(async)]
-pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
-    state.claim_scan(&scan_id)?;
-    let st: Arc<AppState> = state.inner().clone();
+/// Who started a scan. Only a daily scan runs at background priority
+/// (Decision 14); none of them ever cleans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanOrigin {
+    /// The page's Rescan (or its open-time rescan of stale results).
+    User,
+    /// "Rescan now" in the tray, with the window closed.
+    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 8
+    Tray,
+    /// The scheduler's once-a-day scan.
+    Daily,
+}
+
+/// What `on_end` hears once the scan's state is Idle again and `scan-done`
+/// is out.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // step 3: used from Task 8
+pub struct ScanEnd {
+    pub origin: ScanOrigin,
+    pub cancelled: bool,
+}
+
+pub type OnScanEnd = fn(&AppHandle, &Arc<AppState>, ScanEnd);
+
+/// Runs a daily scan on the background pool; any other scan, or a daily one
+/// whose pool couldn't be built, where it is (priority is only a hint).
+fn run_on<T: Send>(origin: ScanOrigin, f: impl FnOnce() -> T + Send) -> T {
+    if origin == ScanOrigin::Daily {
+        if let Ok(pool) = crate::background::pool() {
+            return pool.install(f);
+        }
+    }
+    f()
+}
+
+/// Start a scan with id `scan_id` on its own thread. Every origin claims the
+/// same `busy` state, so scans and cleans never overlap. A scan that runs to
+/// the end is saved and counts as the day's scan (`lastScanAt`).
+pub fn start_scan(
+    app: AppHandle,
+    st: Arc<AppState>,
+    scan_id: String,
+    origin: ScanOrigin,
+    on_end: OnScanEnd,
+) -> Result<(), String> {
+    st.claim_scan(&scan_id)?;
     let idle = IdleOnDrop(st.clone());
     let cancel = Arc::new(AtomicBool::new(false));
     *st.cancel.lock().unwrap() = cancel.clone();
     let settings = st.settings()?;
-    std::thread::spawn(move || {
-        let mut done = ScanDoneOnDrop {
-            app: app.clone(),
-            done: ScanDone { scan_id: scan_id.clone(), skipped_dirs: 0, cancelled: true },
-        };
-        // Declared after `done`, so dropped first: Idle before `scan-done`,
-        // on panic too.
-        let idle = idle;
-        let input = ScanInput {
-            scan_id: scan_id.clone(),
-            now: now_secs(),
-            age_days: settings.age_days,
-            sources: sources::standard(&settings, Arc::default()),
-        };
-        let sink = EventSink { app: app.clone(), scan_id: scan_id.clone() };
-        let result = sweep::run_scan(&input, &cancel, &sink);
-        if !result.cancelled {
-            let _ = st.store.save_last_scan(&result);
-        }
-        done.done = ScanDone {
-            scan_id,
-            skipped_dirs: result.skipped_dirs,
-            cancelled: result.cancelled,
-        };
-        *st.last.lock().unwrap() = Some(result);
-        drop(idle);
-        drop(done);
-    });
-    Ok(())
+    std::thread::Builder::new()
+        .name(format!("sweep-scan-{origin:?}"))
+        .spawn(move || {
+            let mut done = ScanDoneOnDrop {
+                app: app.clone(),
+                done: ScanDone { scan_id: scan_id.clone(), skipped_dirs: 0, cancelled: true },
+            };
+            // Declared after `done`, so dropped first: Idle before `scan-done`,
+            // on panic too.
+            let idle = idle;
+            let input = ScanInput {
+                scan_id: scan_id.clone(),
+                now: now_secs(),
+                age_days: settings.age_days,
+                sources: sources::standard(&settings, Arc::default()),
+            };
+            let sink = EventSink { app: app.clone(), scan_id: scan_id.clone() };
+            let result = run_on(origin, || sweep::run_scan(&input, &cancel, &sink));
+            let cancelled = result.cancelled;
+            if !cancelled {
+                let _ = st.store.save_last_scan(&result);
+                let finished = result.finished_at.unwrap_or_else(now_secs);
+                let _ = st.update_schedule(|s| s.last_scan_at = Some(finished));
+            }
+            done.done = ScanDone { scan_id, skipped_dirs: result.skipped_dirs, cancelled };
+            *st.last.lock().unwrap() = Some(result);
+            drop(idle);
+            drop(done);
+            on_end(&app, &st, ScanEnd { origin, cancelled });
+        })
+        .map(|_| ())
+        .map_err(|e| format!("Couldn't start the scan: {e}"))
+}
+
+/// Start a scan with a caller-chosen id (so the UI can match events that
+/// arrive before this call returns).
+#[tauri::command(async)]
+pub fn scan_start(app: AppHandle, state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
+    // Task 8 replaces this no-op with `schedule::scan_ended`.
+    start_scan(app, state.inner().clone(), scan_id, ScanOrigin::User, |_, _, _| {})
 }
 
 #[tauri::command]
 pub fn scan_cancel(state: State<'_, Arc<AppState>>) {
-    state.cancel.lock().unwrap().store(true, Ordering::Relaxed);
+    state.cancel_scan();
 }
 
 /// What a history line records for an item: its folder's path (a cache's id
@@ -443,13 +576,16 @@ pub async fn clean(
     // Claim before reading the results, so no scan can replace them between
     // the check below and the clean.
     st.claim_clean()?;
+    // `end` before `idle`: on every way out (an early `?` too) Idle is set
+    // first, then the clean's end runs.
+    let end = CleanEndOnDrop { app: app.clone(), st: st.clone() };
     let idle = IdleOnDrop(st.clone());
     let cands = st.select(&scan_id, ids)?;
     let settings = st.settings()?;
     st.clean_started(cands.len());
     let stop = st.clean_stop.clone();
-    let after = (st.clone(), app.clone());
-    let out = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _end = end;
         let _idle = idle;
         // The mode the user confirmed, or dry run if settings say so: a
         // mismatch can only make the clean safer.
@@ -497,21 +633,7 @@ pub async fn clean(
         CleanResponse { results, notes }
     })
     .await
-    .map_err(|e| format!("clean task failed: {e}"));
-    // Idle is set by now (`_idle` dropped with the task, panic or not). A
-    // reloaded UI showing this clean learns here that it ended.
-    let _ = after.1.emit("clean-done", ());
-    if after.0.close_after_clean() {
-        close_windows(&after.1);
-    }
-    out
-}
-
-/// Close every window (each close request passes: nothing is cleaning).
-fn close_windows(app: &AppHandle) {
-    for w in app.webview_windows().into_values() {
-        let _ = w.close();
-    }
+    .map_err(|e| format!("clean task failed: {e}"))
 }
 
 /// What is running now: a UI reloaded mid-scan attaches to the running
@@ -522,12 +644,10 @@ pub fn scan_status(state: State<'_, Arc<AppState>>) -> Status {
 }
 
 /// Stop the running clean after the items already started ("Stopped by
-/// you" for the rest). With `close`, the window closes once it has ended.
+/// you" for the rest).
 #[tauri::command]
-pub fn clean_cancel(app: AppHandle, state: State<'_, Arc<AppState>>, close: bool) {
-    if state.request_stop(close) {
-        close_windows(&app);
-    }
+pub fn clean_cancel(state: State<'_, Arc<AppState>>) {
+    let _ = state.request_stop(false);
 }
 
 #[cfg(test)]
@@ -537,6 +657,7 @@ mod tests {
     use crate::sources::project::SkipSet;
     use crate::sources::projects_only;
     use crate::testutil::{tmp, write};
+    use crate::reminder::ScheduleState;
     use std::path::PathBuf;
 
     fn state_with(r: ScanResult) -> (tempfile::TempDir, AppState) {
@@ -658,15 +779,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_is_blocked_only_while_cleaning() {
+    fn exiting_is_blocked_only_while_cleaning() {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
-        assert!(!st.blocks_close());
+        assert!(!st.blocks_exit());
         drop(st.claim(Busy::Scanning).unwrap());
-        assert!(!st.blocks_close(), "a scan can be interrupted");
+        assert!(!st.blocks_exit(), "a scan can be interrupted");
         *st.busy.lock().unwrap() = Busy::Idle;
         drop(st.claim(Busy::Cleaning).unwrap());
-        assert!(st.blocks_close());
+        assert!(st.blocks_exit());
     }
 
     #[test]
@@ -677,15 +798,15 @@ mod tests {
         assert!(!st.request_stop(false));
         assert!(!st.clean_stop.load(Ordering::SeqCst));
         drop(st.claim(Busy::Cleaning).unwrap());
-        assert!(!st.request_stop(false), "mid-clean: no close now");
+        assert!(!st.request_stop(false), "mid-clean: no quit now");
         assert!(st.clean_stop.load(Ordering::SeqCst));
-        assert!(!st.close_after_clean(), "stop alone never closes");
-        assert!(!st.request_stop(true), "mid-clean: the close waits");
-        assert!(st.close_after_clean(), "the close happens when the clean ends");
+        assert!(!st.quit_after_clean(), "stop alone never quits");
+        assert!(!st.request_stop(true), "mid-clean: the quit waits");
+        assert!(st.quit_after_clean(), "the quit happens when the clean ends");
     }
 
     #[test]
-    fn close_asked_when_idle_happens_at_once() {
+    fn quit_asked_when_idle_happens_at_once() {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
         assert!(st.request_stop(true));
@@ -731,16 +852,16 @@ mod tests {
     }
 
     #[test]
-    fn a_close_request_is_used_once() {
+    fn a_quit_request_is_used_once() {
         let (_t, root) = tmp();
         let (_s, st) = state_with(scan(vec![root.clone()]));
         drop(st.claim(Busy::Cleaning).unwrap());
         assert!(!st.request_stop(true));
         *st.busy.lock().unwrap() = Busy::Idle;
-        assert!(st.close_after_clean());
-        assert!(!st.close_after_clean(), "a later clean must not close the window");
-        assert!(st.request_stop(true), "idle: close at once");
-        assert!(!st.close_after_clean(), "the immediate close used the request");
+        assert!(st.quit_after_clean());
+        assert!(!st.quit_after_clean(), "a later clean must not quit");
+        assert!(st.request_stop(true), "idle: quit at once");
+        assert!(!st.quit_after_clean(), "the immediate quit used the request");
     }
 
     #[test]
@@ -817,5 +938,155 @@ mod tests {
         let c = npm_cache_row(r"C:\L\npm-cache");
         assert_eq!(history_path(&[c], "cache:npm"), r"C:\L\npm-cache");
         assert_eq!(history_path(&[], "x"), "x");
+    }
+
+    #[test]
+    fn once_quit_is_chosen_no_scan_or_clean_starts() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        assert!(st.is_idle());
+        assert!(st.request_quit(), "idle: quit at once");
+        assert!(!st.is_idle(), "quitting is not idle");
+        assert!(st.claim_scan("x").is_err());
+        assert!(st.claim_clean().is_err());
+        assert_eq!(st.status().busy, "idle", "nothing was claimed");
+    }
+
+    #[test]
+    fn quit_mid_clean_waits_for_it_and_refuses_new_work() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim_clean().unwrap();
+        assert!(st.blocks_exit());
+        assert!(!st.request_quit(), "mid-clean: quit waits");
+        assert!(st.clean_stop.load(Ordering::SeqCst), "the clean stops after the items started");
+        *st.busy.lock().unwrap() = Busy::Idle;
+        assert!(st.claim_scan("x").is_err(), "no scan between the clean and the quit");
+        assert!(st.quit_after_clean());
+    }
+
+    #[test]
+    fn the_process_exits_only_on_quit_and_never_mid_clean() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        assert!(!st.exit_allowed(None), "the last window closed: stay in the tray");
+        assert!(st.exit_allowed(Some(0)), "Quit while idle");
+        st.claim_scan("x").unwrap();
+        assert!(st.exit_allowed(Some(0)), "Quit while scanning");
+        assert!(!st.exit_allowed(None));
+        *st.busy.lock().unwrap() = Busy::Idle;
+        st.claim_clean().unwrap();
+        assert!(!st.exit_allowed(Some(0)), "never mid-clean");
+        assert!(!st.exit_allowed(None));
+    }
+
+    #[test]
+    fn quit_cancels_a_running_scan() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim_scan("x").unwrap();
+        let cancel = st.cancel.lock().unwrap().clone();
+        assert!(st.request_quit(), "a scan can be interrupted");
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn is_idle_only_when_nothing_runs() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim_scan("x").unwrap();
+        assert!(!st.is_idle());
+        *st.busy.lock().unwrap() = Busy::Idle;
+        st.claim_clean().unwrap();
+        assert!(!st.is_idle());
+    }
+
+    #[test]
+    fn schedule_updates_keep_the_other_fields() {
+        let t = tempfile::tempdir().unwrap();
+        let st = AppState::new(Store::new(t.path().to_path_buf()));
+        assert_eq!(st.schedule_state().unwrap(), ScheduleState::default());
+        st.update_schedule(|s| s.paused_until = Some(5)).unwrap();
+        let s = st.update_schedule(|s| s.last_scan_at = Some(9)).unwrap();
+        assert_eq!((s.last_scan_at, s.paused_until), (Some(9), Some(5)));
+        assert_eq!(st.schedule_state().unwrap(), s);
+    }
+
+    #[test]
+    fn concurrent_schedule_updates_are_not_lost() {
+        let t = tempfile::tempdir().unwrap();
+        let st = Arc::new(AppState::new(Store::new(t.path().to_path_buf())));
+        let hs: Vec<_> = (0..4)
+            .map(|_| {
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        st.update_schedule(|s| s.notified_total = Some(s.notified_total.unwrap_or(0) + 1)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(st.schedule_state().unwrap().notified_total, Some(40));
+    }
+
+    #[test]
+    fn pre_ticked_total_counts_what_the_page_would_tick_after_exclusions() {
+        let (_t, root) = tmp();
+        for p in ["keep", "skip", "later"] {
+            write(&root.join(format!("{p}/package.json")), 2);
+            write(&root.join(format!("{p}/node_modules/x.bin")), 10);
+        }
+        let mut r = scan(vec![root.clone()]);
+        assert_eq!(r.candidates.len(), 3);
+        for c in r.candidates.iter_mut() {
+            c.size = Some(1000);
+            c.pre_ticked = !c.path.ends_with(r"later\node_modules");
+        }
+        let (_s, st) = state_with(r);
+        let skip = root.join("skip").to_string_lossy().into_owned();
+        st.store.save_settings(&Settings { path_exclusions: vec![skip], ..Settings::default() }).unwrap();
+        assert_eq!(st.pre_ticked_total().unwrap(), Some(1000), "only `keep` counts");
+    }
+
+    #[test]
+    fn no_results_means_no_total() {
+        let t = tempfile::tempdir().unwrap();
+        let st = AppState::new(Store::new(t.path().to_path_buf()));
+        assert_eq!(st.pre_ticked_total().unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_daily_scan_runs_on_background_threads() {
+        use rayon::prelude::*;
+        assert!(run_on(ScanOrigin::Daily, || {
+            (0..64).into_par_iter().all(|_| crate::proc::on_background_thread())
+        }));
+        assert!(!run_on(ScanOrigin::User, crate::proc::on_background_thread));
+        assert!(!run_on(ScanOrigin::Tray, crate::proc::on_background_thread));
+    }
+
+    #[test]
+    fn a_daily_scan_deletes_nothing() {
+        // An old, clean, pre-tickable project: the daily scan only marks it.
+        let (_t, root) = tmp();
+        write(&root.join("p/package.json"), 2);
+        write(&root.join("p/node_modules/a.bin"), 10);
+        let input = ScanInput {
+            scan_id: "daily-1".into(),
+            now: now_secs() + 365 * 86_400,
+            age_days: 30,
+            sources: projects_only(vec![root.clone()], SkipSet::new(Vec::<PathBuf>::new(), &[], None)),
+        };
+        struct NoSink;
+        impl ScanSink for NoSink {
+            fn found(&self, _: &Candidate) {}
+            fn sized(&self, _: &str, _: u64, _: Option<&str>) {}
+        }
+        let r = run_on(ScanOrigin::Daily, || sweep::run_scan(&input, &AtomicBool::new(false), &NoSink));
+        assert!(r.candidates[0].pre_ticked, "setup: pre-ticked");
+        assert!(root.join("p/node_modules/a.bin").exists(), "a background scan never deletes");
     }
 }
