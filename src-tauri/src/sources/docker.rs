@@ -406,7 +406,7 @@ fn candidate(e: &Engine, row: Row, ctx: &ScanCtx) -> Candidate {
             (UNUSED_ID.into(), "Unused tagged images".into(), short_list(&labels), items, bytes)
         }
         Row::BuildCache { bytes } => {
-            (BUILD_CACHE_ID.into(), "Build cache".into(), "Cleaned with docker builder prune".into(), vec![], bytes)
+            (BUILD_CACHE_ID.into(), "Build cache".into(), "Cleaned with docker buildx prune".into(), vec![], bytes)
         }
     };
     let mut c = Candidate {

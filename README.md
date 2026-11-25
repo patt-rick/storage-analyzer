@@ -56,7 +56,7 @@ When Docker Desktop is running, the Clean tab also lists what Docker can give
 back, read with Docker's own `docker system df`:
 
 - **Dangling images** (no tag, no container) and the **build cache** (the part
-  no image shares, which `docker builder prune` frees) start ticked.
+  no image shares, which `docker buildx prune` frees) start ticked.
 - **Unused tagged images** (one row; the confirm dialog lists the tags) and each
   **stopped container** never start ticked: a locally built image may not be
   pulled again, and a container's files may hold data.
