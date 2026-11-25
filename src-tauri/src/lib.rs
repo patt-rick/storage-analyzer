@@ -56,6 +56,16 @@ pub fn run() {
             store.remove_stale_temp_files();
             store
         })))
+        // The window closed: drop the held Explore scan (it can be hundreds
+        // of MB) so the tray process stays small. Dropped off the event loop.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == window::MAIN {
+                    let tree = window.state::<SharedScan>().lock().ok().and_then(|mut s| s.clear());
+                    std::thread::spawn(move || drop(tree));
+                }
+            }
+        })
         .setup(|app| {
             toast::init(app.handle());
             tray::build(app)?;

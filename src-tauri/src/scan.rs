@@ -4,7 +4,7 @@
 
 use std::fs::DirEntry;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
@@ -17,6 +17,9 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub inaccessible: AtomicU64,
     pub excluded: AtomicU64,
+    /// Set to stop the walk: folders not yet entered are left empty (the
+    /// window closed, or a newer scan started).
+    pub cancel: AtomicBool,
 }
 
 /// Build the tree rooted at `path`. Returns None if `path` itself can't be
@@ -62,6 +65,9 @@ pub fn build_tree(path: &Path, excluder: &Excluder, progress: &Progress) -> Opti
 
 /// Build a directory node from its path, reusing `read_dir` entry metadata.
 fn build_dir(path: &Path, name: String, excluder: &Excluder, progress: &Progress) -> FileNode {
+    if progress.cancel.load(Ordering::Relaxed) {
+        return FileNode { name, size: 0, is_dir: true, children: vec![] };
+    }
     let entries: Vec<DirEntry> = match std::fs::read_dir(path) {
         Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
         Err(_) => {
@@ -168,6 +174,20 @@ mod tests {
         assert_eq!(progress.files.load(Ordering::Relaxed), 3);
         assert_eq!(progress.bytes.load(Ordering::Relaxed), 450);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_walk_enters_no_folder() {
+        let dir = std::env::temp_dir().join("sa_test_cancel");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        write(&dir.join("sub").join("b.txt"), 300);
+        let progress = Progress::default();
+        progress.cancel.store(true, Ordering::Relaxed);
+        let tree = build_tree(&dir, &Excluder::default(), &progress).unwrap();
+        assert!(tree.children.is_empty());
+        assert_eq!(progress.files.load(Ordering::Relaxed), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

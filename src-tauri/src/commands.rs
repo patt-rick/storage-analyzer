@@ -19,6 +19,49 @@ pub struct ScanState {
     pub root_path: Option<PathBuf>,
     pub root: Option<FileNode>,
     pub summary: Option<ScanSummary>,
+    /// Bumped by every new scan and by `clear`: only the scan holding the
+    /// current number may store its result.
+    generation: u64,
+    /// The running scan's progress (its cancel flag stops the walk).
+    running: Option<Arc<Progress>>,
+}
+
+impl ScanState {
+    /// A new scan starts: the one before it (if still running) is stopped,
+    /// and this one is the only one whose result will be kept.
+    pub fn begin(&mut self) -> (u64, Arc<Progress>) {
+        if let Some(old) = self.running.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        self.generation += 1;
+        let p = Arc::new(Progress::default());
+        self.running = Some(p.clone());
+        (self.generation, p)
+    }
+
+    /// Keep a finished scan's result, if it is still the wanted one.
+    pub fn finish(&mut self, generation: u64, root_path: PathBuf, tree: FileNode, summary: ScanSummary) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.running = None;
+        self.root_path = Some(root_path);
+        self.root = Some(tree);
+        self.summary = Some(summary);
+        true
+    }
+
+    /// The window closed (spec: idle footprint): stop a running scan and
+    /// hand back the held tree, for the caller to drop off the event loop.
+    pub fn clear(&mut self) -> Option<FileNode> {
+        if let Some(p) = self.running.take() {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
+        self.generation += 1;
+        self.root_path = None;
+        self.summary = None;
+        self.root.take()
+    }
 }
 
 pub type SharedScan = Mutex<ScanState>;
@@ -49,11 +92,12 @@ pub async fn scan(
 
     let excluder = Excluder::new(&excludes.unwrap_or_default());
 
+    let (generation, progress) = state.lock().map_err(|_| "state poisoned".to_string())?.begin();
+
     // Run the (blocking, CPU/IO heavy) scan off the async runtime thread.
     let scan_path = root_path.clone();
     let app_for_thread = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let progress = Arc::new(Progress::default());
 
         // Progress emitter: poll atomics every 120ms until `done` flips.
         let done = Arc::new(AtomicBool::new(false));
@@ -116,10 +160,9 @@ pub async fn scan(
     };
 
     let mut guard = state.lock().map_err(|_| "state poisoned".to_string())?;
-    guard.root_path = Some(root_path);
-    guard.root = Some(tree);
-    guard.summary = Some(summary.clone());
-
+    if !guard.finish(generation, root_path, tree, summary.clone()) {
+        return Err("Scan stopped".into());
+    }
     Ok(summary)
 }
 
@@ -198,5 +241,52 @@ pub fn open_in_explorer(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node() -> FileNode {
+        FileNode { name: "r".into(), size: 1, is_dir: true, children: vec![] }
+    }
+
+    fn summary() -> ScanSummary {
+        ScanSummary {
+            root_path: "C:\\r".into(),
+            total_bytes: 1,
+            item_count: 1,
+            inaccessible: 0,
+            excluded: 0,
+            drive_total: 0,
+            drive_free: 0,
+        }
+    }
+
+    #[test]
+    fn the_newest_scan_wins_and_stops_the_one_before() {
+        let mut s = ScanState::default();
+        let (g1, p1) = s.begin();
+        let (g2, _p2) = s.begin();
+        assert!(p1.cancel.load(Ordering::Relaxed), "the older walk is stopped");
+        assert!(!s.finish(g1, "C:\\a".into(), node(), summary()), "a stale result is dropped");
+        assert!(s.root.is_none());
+        assert!(s.finish(g2, "C:\\b".into(), node(), summary()));
+        assert!(s.root.is_some());
+    }
+
+    #[test]
+    fn closing_the_window_drops_the_tree_and_stops_a_running_scan() {
+        let mut s = ScanState::default();
+        let (g, _) = s.begin();
+        assert!(s.finish(g, "C:\\a".into(), node(), summary()));
+        assert!(s.clear().is_some(), "the held tree is handed back to be dropped");
+        assert!(s.root.is_none() && s.summary.is_none() && s.root_path.is_none());
+
+        let (g, p) = s.begin();
+        assert!(s.clear().is_none());
+        assert!(p.cancel.load(Ordering::Relaxed), "the running walk is stopped");
+        assert!(!s.finish(g, "C:\\a".into(), node(), summary()), "and its result never stored");
     }
 }
