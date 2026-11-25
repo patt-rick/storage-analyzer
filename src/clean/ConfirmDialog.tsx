@@ -2,7 +2,7 @@ import { useId } from "react";
 import { createPortal } from "react-dom";
 import type { Candidate } from "../api";
 import { humanSize } from "../format";
-import { CACHE_KEY, DOCKER_KEY, groupCandidates, noun } from "./grouping";
+import { ANDROID_KEY, CACHE_KEY, DOCKER_KEY, groupCandidates, noun } from "./grouping";
 import { useModal } from "./useModal";
 
 interface Props {
@@ -25,6 +25,7 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const handId = useId();
   const pnpmId = useId();
   const dockerId = useId();
+  const androidId = useId();
   const total = items.reduce((s, c) => s + (c.size ?? 0), 0);
   const unmeasured = items.filter((c) => c.size == null).length;
   const kinds = groupCandidates(items, "kind");
@@ -35,7 +36,16 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
   const hasPnpm = !dryRun && caches.some((c) => c.id === "cache:pnpm");
   const docker = items.filter((c) => c.kind === "docker").sort((a, b) => (b.size ?? -1) - (a.size ?? -1));
   const hasDocker = !dryRun && docker.length > 0;
-  const described = [mainId, hasTool && toolId, hasByHand && handId, hasPnpm && pnpmId, hasDocker && dockerId]
+  const android = items.filter((c) => c.kind === "android").sort((a, b) => (b.size ?? -1) - (a.size ?? -1));
+  const hasAndroid = !dryRun && android.length > 0;
+  const described = [
+    mainId,
+    hasTool && toolId,
+    hasByHand && handId,
+    hasPnpm && pnpmId,
+    hasDocker && dockerId,
+    hasAndroid && androidId,
+  ]
     .filter(Boolean)
     .join(" ");
 
@@ -73,6 +83,12 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
             Docker Desktop's disk file shrinks only after it is compacted.
           </p>
         )}
+        {hasAndroid && (
+          <p id={androidId}>
+            Emulators are deleted with their settings; system images and build-tools are deleted. Android Studio's SDK
+            Manager can install them again.
+          </p>
+        )}
         <ul>
           {kinds.map((g) => (
             <li key={g.key}>
@@ -80,6 +96,13 @@ export function ConfirmDialog({ items, dryRun, onConfirm, onCancel }: Props) {
               {g.key === CACHE_KEY && (
                 <ul>
                   {caches.map((c) => (
+                    <li key={c.id}>{`${c.folder} · ${c.size == null ? "not yet measured" : humanSize(c.size)}`}</li>
+                  ))}
+                </ul>
+              )}
+              {g.key === ANDROID_KEY && (
+                <ul>
+                  {android.map((c) => (
                     <li key={c.id}>{`${c.folder} · ${c.size == null ? "not yet measured" : humanSize(c.size)}`}</li>
                   ))}
                 </ul>

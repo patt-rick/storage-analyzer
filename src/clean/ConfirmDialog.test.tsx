@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { cacheCand, cand, dockerCand } from "./testData";
+import { androidCand, cacheCand, cand, dockerCand } from "./testData";
 import { humanSize } from "../format";
 
 const items = [
@@ -261,4 +261,25 @@ test("Docker items are listed with what goes and how", () => {
 test("a dry run doesn't explain how Docker items go", () => {
   render(<ConfirmDialog items={[dockerCand({ id: "docker:build-cache" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.getByRole("dialog").textContent).not.toContain("compacted");
+});
+
+test("Android items are listed and how they go is said", () => {
+  render(
+    <ConfirmDialog
+      items={[androidCand({ id: "android:build-tools:35.0.0", size: 139_000_000 }), androidCand({ id: "android:avd:Pixel", folder: "Pixel", size: 2000 })]}
+      dryRun={false}
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+  expect(screen.getByText(`Build-tools 35.0.0 · ${humanSize(139_000_000)}`)).toBeTruthy();
+  expect(screen.getByText(`Pixel · ${humanSize(2000)}`)).toBeTruthy();
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain("Emulators are deleted with their settings");
+  expect(dialog.getAttribute("aria-describedby")!.split(" ").length).toBe(2);
+});
+
+test("a dry run doesn't explain how Android items go", () => {
+  render(<ConfirmDialog items={[androidCand({ id: "android:build-tools:35.0.0" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByRole("dialog").textContent).not.toContain("Emulators are deleted");
 });

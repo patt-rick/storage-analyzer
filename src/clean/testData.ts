@@ -42,3 +42,14 @@ export function dockerCand(over: Partial<Candidate> & { id: string }): Candidate
     ...over,
   });
 }
+export function androidCand(over: Partial<Candidate> & { id: string }): Candidate {
+  return cand({
+    kind: "android",
+    path: "C:\\Sdk\\build-tools\\35.0.0",
+    folder: "Build-tools 35.0.0",
+    project: "Android",
+    badge: "notApplicable",
+    lastTouched: null,
+    ...over,
+  });
+}

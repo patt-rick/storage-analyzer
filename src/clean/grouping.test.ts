@@ -1,5 +1,5 @@
-import { DOCKER_GROUP, DOCKER_KEY, groupCandidates, flatten, noun, totals } from "./grouping";
-import { cacheCand, cand, dockerCand } from "./testData";
+import { ANDROID_GROUP, ANDROID_KEY, DOCKER_GROUP, DOCKER_KEY, groupCandidates, flatten, noun, totals } from "./grouping";
+import { androidCand, cacheCand, cand, dockerCand } from "./testData";
 
 const items = [
   cand({ id: "1", project: "C:\\a", folder: "node_modules", size: 5 }),
@@ -66,4 +66,13 @@ test("Docker rows form one group in both views", () => {
   expect(groupCandidates(rows, "kind").map((x) => [x.key, x.label, x.total])).toEqual([[DOCKER_KEY, DOCKER_GROUP, 12]]);
   expect(groupCandidates(rows, "project").map((x) => [x.key, x.total])).toEqual([["Docker", 12]]);
   expect(noun(rows)).toBe("items");
+});
+
+test("Android rows form one group in both views", () => {
+  const rows = [
+    androidCand({ id: "android:build-tools:35.0.0", size: 5 }),
+    androidCand({ id: "android:avd:Pixel", folder: "Pixel", size: 9 }),
+  ];
+  expect(groupCandidates(rows, "kind").map((x) => [x.key, x.label, x.total])).toEqual([[ANDROID_KEY, ANDROID_GROUP, 14]]);
+  expect(groupCandidates(rows, "project").map((x) => [x.key, x.total])).toEqual([["Android", 14]]);
 });

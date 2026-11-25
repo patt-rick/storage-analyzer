@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Candidate, CleanItemResult, CleanResponse, Settings } from "../api";
 import { humanSize } from "../format";
 import { CleanView, cleanSummary } from "./CleanView";
-import { cacheCand, cand, dockerCand } from "./testData";
+import { androidCand, cacheCand, cand, dockerCand } from "./testData";
 
 const h = vi.hoisted(() => ({
   api: {
@@ -402,4 +402,12 @@ test("a Docker row offers no right-click menu (no folder to reveal or exclude)",
   const [folder] = await screen.findAllByRole("checkbox", { name: "node_modules" });
   fireEvent.contextMenu(folder.parentElement!);
   expect(screen.getByRole("menu")).toBeTruthy();
+});
+
+test("an Android row is a folder: its right-click menu is offered", async () => {
+  fakeScan([androidCand({ id: "android:build-tools:35.0.0", size: 1000 })], []);
+  render(<CleanView />);
+  const box = await screen.findByRole("checkbox", { name: "Build-tools 35.0.0" });
+  fireEvent.contextMenu(box.parentElement!);
+  expect(screen.getByRole("menuitem", { name: "Reveal in Explorer" })).toBeTruthy();
 });

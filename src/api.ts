@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type GitBadge = "clean" | "dirty" | "noGit" | "unknown" | "notApplicable";
-export type CandidateKind = "projectFolder" | "cache" | "docker";
+export type CandidateKind = "projectFolder" | "cache" | "docker" | "android";
 
 /** One image or container a Docker row stands for. */
 export interface DockerItem {

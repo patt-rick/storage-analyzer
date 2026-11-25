@@ -68,6 +68,23 @@ volumes, and it only works with a Docker engine on this machine (a remote
 context is skipped). Docker Desktop's disk file only shrinks after it is
 compacted.
 
+## Android
+
+The Clean tab also lists Android leftovers, none of them ticked to start with:
+
+- **Emulators (AVDs)**, from `ANDROID_AVD_HOME`, else `%ANDROID_USER_HOME%\avd`,
+  else `%USERPROFILE%\.android\avd`. An emulator that is running (or left
+  lock files) can't be ticked.
+- **System images no emulator uses**, only when Sweep could read every
+  emulator's settings; if it can't be sure, none are offered.
+- **Old build-tools**: every version but the newest release.
+
+The SDK is `ANDROID_HOME`, else `ANDROID_SDK_ROOT`, else
+`%LOCALAPPDATA%\Android\Sdk`. Sweep deletes these folders itself (moved aside
+first, so an SDK part is never left half-deleted), and an emulator together
+with the `.ini` files that point at it. Android Studio's SDK Manager can
+install images and build-tools again.
+
 ## Tray and reminders
 
 Sweep lives in the tray. Closing the window closes only the window: scans and
