@@ -1880,3 +1880,23 @@ it is compacted.
   - `docker`: `parse_size`, `local_context`, `rows`, `total`, `Row`, `Image`, `UNREADABLE`, `DockerSource::{new, standard}`, `tick_decision`, `clean_rank`, `GROUP`, `ENGINE_ID`, `DANGLING_ID`, `UNUSED_ID`, `BUILD_CACHE_ID`, `CONTAINER_PREFIX`, `DETECT_TIMEOUT`.
   - `sources`: `clean_rank`.
   - Frontend: `DockerRef`, `dockerCand`, `DOCKER_GROUP`, `DOCKER_KEY`.
+
+## Opus review (2026-11-25, against `b63c9ec`) and how it was folded in
+
+The reviewer checked the snippets against the code and the fixtures. Every fixture figure holds: 7 rows, container order, build cache 53_560, total 7_581_170_000, and `round()` absorbs float error. The serde names are right, `--` is accepted by `docker rm`/`rmi`, and the pipeline split keeps `FirstSeen`/`drop_nested` intact. Findings, and what the build does instead of the snippets above:
+
+- **High: `docker builder prune` may go to buildx's selected builder** (a docker-container or cloud builder), not the pinned engine whose cache was measured. Removing `DOCKER_*` also removes `DOCKER_BUILDKIT`. Fixed: inherited `BUILDX_*` are removed too, and the prune runs with `DOCKER_BUILDKIT=0` set after the removal. That is the CLI's own `builder prune`, i.e. the engine's prune API. A test pins the variable, and Task 9 checks the behaviour live.
+- **High: re-tagged images would pass the re-check.** `docker rmi <id>` removes every tag in one repository without `--force`, so a tag added after the scan would go unseen. Fixed: `DockerRef` keeps the shown items per image (`items: [{ id, labels }]`, replacing the flat `ids`/`labels`), and `still_there` keeps an unused image only if its current tags equal the shown ones.
+- **Medium: `[]` parsed as an empty `Df`.** Fixed: no `#[serde(default)]` on `Df`'s fields.
+- **Medium: one unreadable size anywhere refused the whole source.** Fixed: only sizes of entries Sweep would offer are parsed (unused images after grouping, unshared idle build cache, stopped containers).
+- **Medium: dangling images weren't shown by id.** Fixed: their items' labels are the 12-hex short ids, which the dialog lists.
+- **Medium: a scan waits on Docker and cancel can't interrupt it.** Cancel is now checked between the two commands. Running Docker alongside sizing is left as a follow-up. The spec's 60 s limit stays.
+- **Medium: `npipe:////./pipe/../…` passed the local check.** Fixed: after `npipe:////./pipe/`, only `[A-Za-z0-9_.-]+` with no `..`; tested.
+- **Low items, all taken:**
+  - A failed `df` says "Docker not running" only for a connection error; otherwise "Docker can't be read: <last line>".
+  - Context names need 2+ characters.
+  - The dialog says a removed container can't be restored and its volumes stay.
+  - `FakeDocker` uses the `Calls` alias.
+  - The clean-order test builds its candidates inline (no `FakeSource::sample`).
+  - `no_removal_ever_widens` asserts the exact argument lists.
+- **Not taken:** writing ids and tags into `history.jsonl`. The line records the row's path label, as for caches; a follow-up if wanted.
