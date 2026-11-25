@@ -17,7 +17,6 @@ pub fn run_command(exe: &Path) -> String {
 }
 
 /// Was this process started by the Run value? `args[0]` is the exe.
-#[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 7
 pub fn launched_in_background<I, S>(args: I) -> bool
 where
     I: IntoIterator<Item = S>,

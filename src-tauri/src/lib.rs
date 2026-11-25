@@ -24,10 +24,13 @@ mod store;
 mod sweep;
 #[cfg(test)]
 mod testutil;
+mod toast;
+mod tray;
+mod window;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use clean_cmds::AppState;
 use commands::SharedScan;
@@ -35,7 +38,15 @@ use store::Store;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // First plugin (Decision 12): a second start opens this instance's
+        // window instead; a second start at sign-in does nothing.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !autostart::launched_in_background(&argv) {
+                window::open(app);
+            }
+        }))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(SharedScan::default())
@@ -44,14 +55,29 @@ pub fn run() {
             store.remove_stale_temp_files();
             store
         })))
-        // Closing mid-clean would stop deletes half-way: refuse and tell the UI.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Arc<AppState>>().blocks_exit() {
-                    api.prevent_close();
-                    let _ = window.emit("close-blocked", ());
+        .setup(|app| {
+            toast::init(app.handle());
+            tray::build(app)?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let st = handle.state::<Arc<AppState>>().inner().clone();
+                // Unreadable settings: leave the Run value as it is.
+                if let Ok(s) = st.settings() {
+                    if let Err(e) = autostart::apply(s.autostart) {
+                        eprintln!("Sweep: start with Windows: {e}");
+                    }
                 }
+                if let Ok(s) = st.schedule_state() {
+                    tray::show_pause(&handle, s.paused(model::now_secs()));
+                    tray::show_total(&handle, s.last_total);
+                }
+            });
+            // A start at sign-in (`--background`) creates no window at all.
+            let args = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
+            if !autostart::launched_in_background(args) {
+                window::open(app.handle());
             }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // Explore (UI hidden until build step 7)
@@ -72,6 +98,13 @@ pub fn run() {
             clean_cmds::clean_cancel,
             clean_cmds::scan_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+            if !app.state::<Arc<AppState>>().exit_allowed(code) {
+                api.prevent_exit();
+            }
+        }
+    });
 }

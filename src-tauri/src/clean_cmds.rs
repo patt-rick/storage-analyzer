@@ -119,7 +119,6 @@ impl AppState {
     /// Quit from the tray (Decision 6): a running scan is cancelled; a
     /// running clean stops after the items already started and Sweep quits
     /// when it ends. `true`: quit now.
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 7
     pub fn request_quit(&self) -> bool {
         self.cancel_scan();
         self.request_stop(true)
@@ -128,7 +127,6 @@ impl AppState {
     /// May the process exit now (`RunEvent::ExitRequested`)? `code` is
     /// `None` when the last window closed: never, Sweep stays in the tray.
     /// With a code (Quit): never mid-clean (Decision 6).
-    #[cfg_attr(not(test), allow(dead_code))] // step 3: used from Task 7
     pub fn exit_allowed(&self, code: Option<i32>) -> bool {
         code.is_some() && !self.blocks_exit()
     }
