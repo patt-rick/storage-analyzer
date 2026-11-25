@@ -414,6 +414,12 @@ fn busy_reason(busy: Busy, procs: &Result<Vec<ProcInfo>, String>) -> Option<&'st
     }
 }
 
+/// A Gradle daemon (or Kotlin's) is running, as the Gradle cache row
+/// judges it (fails closed). Android's build-tools rows use it too.
+pub(crate) fn gradle_busy(procs: &Result<Vec<ProcInfo>, String>) -> Option<&'static str> {
+    busy_reason(Busy::Gradle, procs)
+}
+
 /// Pre-tick rule for a cache row (eligibility already checked by the caller).
 pub fn tick_decision(c: &Candidate) -> Result<(), String> {
     let Some(spec) = spec_for_id(&c.id) else {
@@ -432,7 +438,7 @@ pub fn tick_decision(c: &Candidate) -> Result<(), String> {
 /// Does a resolved (`try_norm`) path lie on another machine? `try_norm`
 /// turns `\\?\UNC\host\share` into `\\host\share`, so any leading `\\` (or
 /// `//`) counts: a mapped network drive resolves to one.
-fn on_network(normalized: &Path) -> bool {
+pub(crate) fn on_network(normalized: &Path) -> bool {
     let s = normalized.to_string_lossy();
     s.starts_with(r"\\") || s.starts_with("//")
 }

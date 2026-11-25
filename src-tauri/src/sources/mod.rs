@@ -1,5 +1,6 @@
 //! Where candidates come from. Each source finds its own candidates, says
 //! what a fresh measurement rules out, and re-checks and cleans its own items.
+pub mod android;
 pub mod caches;
 pub mod docker;
 pub mod project;
@@ -68,7 +69,7 @@ pub fn source_for(sources: &[Box<dyn Source>], kind: CandidateKind) -> Option<&d
 }
 
 /// The sources for a real scan or clean, from the user's settings. Caches
-/// and Docker are checked whatever the roots are. `git` is shared by every build
+/// Docker and Android are checked whatever the roots are. `git` is shared by every build
 /// during one clean (`Arc::default()` for a scan).
 pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
     let srcs: Sources = vec![
@@ -79,6 +80,7 @@ pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
         )),
         Box::new(caches::CacheSource::standard(settings)),
         Box::new(docker::DockerSource::standard()),
+        Box::new(android::AndroidSource::standard(settings)),
     ];
     debug_assert!(one_source_per_kind(&srcs), "every kind needs exactly one source");
     srcs
@@ -89,9 +91,9 @@ pub fn standard(settings: &Settings, git: Arc<GitCache>) -> Sources {
 fn one_source_per_kind(srcs: &Sources) -> bool {
     // Exhaustive: a new kind fails to compile here until it is listed below.
     match CandidateKind::ProjectFolder {
-        CandidateKind::ProjectFolder | CandidateKind::Cache | CandidateKind::Docker => {}
+        CandidateKind::ProjectFolder | CandidateKind::Cache | CandidateKind::Docker | CandidateKind::Android => {}
     }
-    [CandidateKind::ProjectFolder, CandidateKind::Cache, CandidateKind::Docker]
+    [CandidateKind::ProjectFolder, CandidateKind::Cache, CandidateKind::Docker, CandidateKind::Android]
         .into_iter()
         .all(|k| srcs.iter().filter(|s| s.kind() == k).count() == 1)
 }

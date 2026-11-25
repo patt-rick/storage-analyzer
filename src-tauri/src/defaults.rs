@@ -43,6 +43,9 @@ pub fn tick_decision(c: &Candidate, now: i64, age_days: u32) -> Result<(), Strin
     if c.kind == CandidateKind::Docker {
         return crate::sources::docker::tick_decision(c);
     }
+    if c.kind == CandidateKind::Android {
+        return crate::sources::android::tick_decision(c);
+    }
     let f = c.folder.to_ascii_lowercase();
     if f == ".venv" || f == "venv" {
         return Err("Virtual environments may not rebuild exactly".into());

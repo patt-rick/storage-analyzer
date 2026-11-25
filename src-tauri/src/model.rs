@@ -73,6 +73,8 @@ pub enum CandidateKind {
     Cache,
     /// Docker data on the local engine (`sources::docker`): no folder.
     Docker,
+    /// Emulators, unused system images, old build-tools (`sources::android`).
+    Android,
 }
 
 impl CandidateKind {
@@ -183,6 +185,8 @@ mod tests {
     #[test]
     fn the_docker_kind_serializes_and_has_no_folder() {
         assert_eq!(serde_json::to_string(&CandidateKind::Docker).unwrap(), "\"docker\"");
+        assert_eq!(serde_json::to_string(&CandidateKind::Android).unwrap(), "\"android\"");
+        assert!(CandidateKind::Android.has_folder());
         assert!(!CandidateKind::Docker.has_folder());
         assert!(CandidateKind::ProjectFolder.has_folder() && CandidateKind::Cache.has_folder());
     }
