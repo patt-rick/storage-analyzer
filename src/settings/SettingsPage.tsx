@@ -1,0 +1,276 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, type Settings } from "../api";
+import { Icon } from "../components/icons";
+import { Switch } from "../components/Switch";
+
+/** The backend saved the settings but couldn't change the Run value. */
+const SAVED_BUT = "Settings saved, but";
+/** Highest reminder threshold accepted (GB); the backend holds a u32. */
+const MAX_REMIND_GB = 100_000;
+
+const lines = (t: string) =>
+  t
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** What the page edits: the settings, with the list fields as typed text. */
+interface Form {
+  s: Settings;
+  names: string;
+  paths: string;
+  remind: string;
+}
+
+const formOf = (s: Settings): Form => ({
+  s,
+  names: s.nameExclusions.join("\n"),
+  paths: s.pathExclusions.join("\n"),
+  remind: String(s.reminderGb),
+});
+
+/** The settings a form would save. */
+function settingsOf(f: Form): Settings {
+  return {
+    ...f.s,
+    nameExclusions: lines(f.names),
+    pathExclusions: lines(f.paths),
+    reminderGb: Math.min(MAX_REMIND_GB, Math.max(1, Math.floor(Number(f.remind)) || 1)),
+  };
+}
+
+const same = (a: Settings, b: Settings) => JSON.stringify(a) === JSON.stringify(b);
+const fold = (x: string) => x.toLowerCase();
+/** `ours`, plus what `now` has that `before` hadn't (added elsewhere meanwhile). */
+function keepAdded(ours: string[], before: string[], now: string[]): string[] {
+  const had = new Set(before.map(fold));
+  const have = new Set(ours.map(fold));
+  return [...ours, ...now.filter((x) => !had.has(fold(x)) && !have.has(fold(x)))];
+}
+
+/**
+ * Settings as a page. Edits stay while you visit other pages; a Save bar
+ * shows while they differ from what's saved. `busy`: a scan or clean runs,
+ * so saving (which reloads the Clean results) waits.
+ */
+export function SettingsPage({
+  active,
+  busy,
+  onSaved,
+}: {
+  active: boolean;
+  busy: boolean;
+  /** `warning`: saved, but something that goes with the save failed. */
+  onSaved: (s: Settings, warning?: string) => void;
+}) {
+  const [form, setForm] = useState<Form | null>(null);
+  const [saved, setSaved] = useState<Settings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const dirty = !!form && !!saved && !same(settingsOf(form), saved);
+
+  // The form only appears once the real settings loaded: editing defaults
+  // instead could overwrite the user's exclusions on Save.
+  const load = useCallback(() => {
+    setError(null);
+    void api.getSettings().then(
+      (v) => {
+        setSaved(v);
+        setForm(formOf(v));
+      },
+      (e) => setError(String(e)),
+    );
+  }, []);
+
+  // Read when shown, unless there are unsaved edits (they stay; Save merges
+  // anything added elsewhere meanwhile, e.g. "Never sweep this").
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    if (active && !dirtyRef.current) load();
+  }, [active, load]);
+
+  if (!form || !saved) {
+    return (
+      <div className="settings">
+        <h1 className="page-title">Settings</h1>
+        {error && (
+          <div className="error" role="alert">
+            {error}{" "}
+            <button className="link" onClick={load}>
+              Retry
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const s = form.s;
+  const setS = (next: Settings) => setForm({ ...form, s: next });
+
+  async function addRoot() {
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir === "string") setForm((f) => f && { ...f, s: { ...f.s, roots: [...new Set([...f.s.roots, dir])] } });
+  }
+
+  async function save() {
+    if (!form || !saved || busy || saving) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    let next = settingsOf(form);
+    try {
+      // Exclusions added elsewhere since this page read them are kept.
+      const now = await api.getSettings();
+      next = {
+        ...next,
+        pathExclusions: keepAdded(next.pathExclusions, saved.pathExclusions, now.pathExclusions),
+        nameExclusions: keepAdded(next.nameExclusions, saved.nameExclusions, now.nameExclusions),
+      };
+      await api.setSettings(next);
+    } catch (e) {
+      const msg = String(e);
+      if (!msg.startsWith(SAVED_BUT)) {
+        setError(msg);
+        setSaving(false);
+        return;
+      }
+      // Saved: what failed goes with it is said, the page uses the new settings.
+      setNotice(msg);
+      setSaved(next);
+      setForm(formOf(next));
+      setSaving(false);
+      onSaved(next, msg);
+      return;
+    }
+    setSaved(next);
+    setForm(formOf(next));
+    setSaving(false);
+    onSaved(next);
+  }
+
+  return (
+    <div className="settings-wrap">
+      <div className="settings">
+        <h1 className="page-title">Settings</h1>
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="notice" role="status">
+            {notice}
+          </div>
+        )}
+
+        <h2 className="sec">Folders to scan</h2>
+        <ul className="roots">
+          {s.roots.length === 0 && <li className="muted">No folders yet: add the ones that hold your projects.</li>}
+          {s.roots.map((r) => (
+            <li key={r}>
+              <Icon name="folder" />
+              <span className="root-path">{r}</span>
+              <button className="ghost" onClick={() => setS({ ...s, roots: s.roots.filter((x) => x !== r) })}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="row-actions">
+          <button onClick={() => void addRoot().catch((e) => setError(String(e)))}>Add folder…</button>
+          <button
+            onClick={() =>
+              void api.listDrives().then(
+                (ds) => setForm((f) => f && { ...f, s: { ...f.s, roots: [...new Set([...f.s.roots, ...ds.map((d) => d.name)])] } }),
+                (e) => setError(String(e)),
+              )
+            }
+          >
+            Add all drives
+          </button>
+        </div>
+
+        <h2 className="sec">Rules</h2>
+        <div className="set-row">
+          <label className="set-text" htmlFor="age">
+            Pre-tick projects untouched for (days)
+            <div className="muted small">Older project folders start ticked</div>
+          </label>
+          <input
+            id="age"
+            className="num"
+            type="number"
+            min={1}
+            value={s.ageDays}
+            onChange={(e) => setS({ ...s, ageDays: Math.max(1, Number(e.target.value) || 1) })}
+          />
+        </div>
+        <div className="set-row top">
+          <label className="set-text" htmlFor="names">
+            Never sweep folders named
+            <div className="muted small">One per line, * and ? allowed</div>
+          </label>
+          <textarea id="names" value={form.names} onChange={(e) => setForm({ ...form, names: e.target.value })} />
+        </div>
+        <div className="set-row top">
+          <label className="set-text" htmlFor="paths">
+            Never sweep anything under these paths
+            <div className="muted small">One per line</div>
+          </label>
+          <textarea id="paths" value={form.paths} onChange={(e) => setForm({ ...form, paths: e.target.value })} />
+        </div>
+
+        <h2 className="sec">Cleaning</h2>
+        <Switch
+          checked={s.recycle}
+          onChange={(on) => setS({ ...s, recycle: on })}
+          label="Move to the Recycle Bin instead of deleting permanently"
+          hint="Restorable. Tool-cleaned caches and Docker items can't go there; a full bin makes Windows drop its oldest items."
+        />
+        <Switch
+          checked={s.dryRun}
+          onChange={(on) => setS({ ...s, dryRun: on })}
+          label="Dry run"
+          hint="Log what would be deleted; delete nothing."
+        />
+
+        <h2 className="sec">App</h2>
+        <Switch
+          checked={s.autostart}
+          onChange={(on) => setS({ ...s, autostart: on })}
+          label="Start Sweep in the tray when I sign in to Windows"
+        />
+        <div className="set-row">
+          <label className="set-text" htmlFor="remind">
+            Remind me when at least this much can be reclaimed (GB)
+          </label>
+          <input
+            id="remind"
+            className="num"
+            type="number"
+            min={1}
+            step={1}
+            value={form.remind}
+            onChange={(e) => setForm({ ...form, remind: e.target.value })}
+          />
+        </div>
+      </div>
+
+      {dirty && (
+        <div className="save-bar" role="region" aria-label="Unsaved changes">
+          <span className="save-bar-text">
+            {busy ? "You have unsaved changes. Saving waits until the scan or clean finishes." : "You have unsaved changes"}
+          </span>
+          <button onClick={() => setForm(formOf(saved))}>Discard</button>
+          <button className="primary" disabled={busy || saving} onClick={() => void save()}>
+            Save
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
