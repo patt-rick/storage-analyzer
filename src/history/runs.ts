@@ -18,7 +18,14 @@ export interface Run {
   skipped: number;
   /** Items only partly cleaned (partial, partly recycled). */
   partial: number;
+  /** Items the clean reached (those "Stopped by you" before starting are not). */
+  count: number;
+  /** Left when the user stopped the clean. */
+  notStarted: number;
 }
+
+/** The reason the backend gives items a stopped clean never started (clean.rs `STOPPED`). */
+export const STOPPED = "Stopped by you";
 
 /** Entries without a run id (logged before 1.0) more than this far apart are different cleans. */
 const LEGACY_GAP_SECS = 120;
@@ -53,7 +60,20 @@ export function groupRuns(entries: HistoryEntry[]): Run[] {
 }
 
 function blank(key: string, first: HistoryEntry): Run {
-  return { key, at: first.at, dryRun: first.dryRun, items: [], freed: 0, binned: 0, wouldFree: 0, failed: 0, skipped: 0, partial: 0 };
+  return {
+    key,
+    at: first.at,
+    dryRun: first.dryRun,
+    items: [],
+    freed: 0,
+    binned: 0,
+    wouldFree: 0,
+    failed: 0,
+    skipped: 0,
+    partial: 0,
+    count: 0,
+    notStarted: 0,
+  };
 }
 
 function add(r: Run, e: HistoryEntry) {
@@ -82,9 +102,14 @@ function add(r: Run, e: HistoryEntry) {
       r.failed++;
       break;
     case "skipped":
+      if (o.reason === STOPPED) {
+        r.notStarted++;
+        return;
+      }
       r.skipped++;
       break;
   }
+  r.count++;
 }
 
 /** Real cleans only: dry runs free nothing. */

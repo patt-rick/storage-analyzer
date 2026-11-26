@@ -50,6 +50,15 @@ test("partial frees count as freed; the bin and failures are counted apart", () 
   expect(r).toMatchObject({ freed: 4, binned: 16, failed: 1, skipped: 1, partial: 2 });
 });
 
+test("items a stopped clean never started are not counted as its items", () => {
+  const [r] = groupRuns([
+    e(3, { status: "skipped", reason: "Stopped by you" }, { run: "s" }),
+    e(2, { status: "skipped", reason: "Docker isn't running" }, { run: "s" }),
+    e(1, { status: "freed", bytes: 1 }, { run: "s" }),
+  ]);
+  expect(r).toMatchObject({ count: 2, notStarted: 1, skipped: 1 });
+});
+
 test("totals leave dry runs out", () => {
   const runs = groupRuns([
     e(300, { status: "dryRun", bytes: 99 }, { run: "d", dryRun: true }),

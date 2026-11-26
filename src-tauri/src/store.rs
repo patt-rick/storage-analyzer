@@ -75,13 +75,33 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub at: i64,
     pub path: String,
     pub outcome: CleanOutcome,
     pub dry_run: bool,
+    /// Which clean the item was part of (absent in lines written before 1.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// The clean log as the History page reads it: totals over every line, and
+/// only the newest `limit` entries (the log only grows).
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRead {
+    /// Newest first.
+    pub entries: Vec<HistoryEntry>,
+    /// Lines that couldn't be read (a line still being written is not one).
+    pub skipped: usize,
+    /// Older entries were left out.
+    pub truncated: bool,
+    /// Bytes freed by real cleans (freed, and the freed part of partial ones).
+    pub freed: u64,
+    /// Bytes real cleans moved to the Recycle Bin.
+    pub binned: u64,
 }
 
 pub struct Store {
@@ -145,6 +165,60 @@ impl Store {
 
     pub fn save_schedule(&self, s: &crate::reminder::ScheduleState) -> io::Result<()> {
         save_json(&self.file("schedule.json"), s)
+    }
+
+    /// Reads `history.jsonl`. Missing -> empty. A last line without its
+    /// newline is a write in progress: left out, not counted as unreadable.
+    pub fn read_history(&self, limit: usize) -> io::Result<HistoryRead> {
+        use std::io::BufRead;
+        let f = match fs::File::open(self.file("history.jsonl")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HistoryRead::default()),
+            Err(e) => return Err(e),
+        };
+        let mut reader = io::BufReader::new(f);
+        let mut out = HistoryRead::default();
+        let mut newest = std::collections::VecDeque::with_capacity(limit.min(4096));
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            if buf.last() != Some(&b'\n') {
+                break;
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(e) = serde_json::from_str::<HistoryEntry>(line) else {
+                out.skipped += 1;
+                continue;
+            };
+            if !e.dry_run {
+                match &e.outcome {
+                    CleanOutcome::Freed { bytes } => out.freed += bytes,
+                    CleanOutcome::Partial { freed, .. } => out.freed += freed,
+                    CleanOutcome::Recycled { bytes } | CleanOutcome::PartlyRecycled { bytes, .. } => {
+                        out.binned += bytes
+                    }
+                    _ => {}
+                }
+            }
+            if newest.len() == limit {
+                newest.pop_front();
+                out.truncated = true;
+            }
+            if limit > 0 {
+                newest.push_back(e);
+            } else {
+                out.truncated = true;
+            }
+        }
+        out.entries = newest.into_iter().rev().collect();
+        Ok(out)
     }
 
     pub fn append_history(&self, entries: &[HistoryEntry]) -> io::Result<()> {
@@ -272,6 +346,64 @@ fn save_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(at: i64, outcome: CleanOutcome, dry_run: bool) -> HistoryEntry {
+        HistoryEntry { at, path: format!(r"C:\p{at}"), outcome, dry_run, run: Some("r".into()) }
+    }
+
+    #[test]
+    fn history_reads_newest_first_with_totals() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        assert_eq!(s.read_history(10).unwrap().entries.len(), 0); // missing file
+        s.append_history(&[
+            entry(1, CleanOutcome::Freed { bytes: 5 }, false),
+            entry(2, CleanOutcome::Recycled { bytes: 7 }, false),
+            entry(3, CleanOutcome::DryRun { bytes: 100, note: None }, true),
+            entry(4, CleanOutcome::Partial { freed: 2, reason: "x".into() }, false),
+        ])
+        .unwrap();
+        let h = s.read_history(10).unwrap();
+        assert_eq!(h.entries.iter().map(|e| e.at).collect::<Vec<_>>(), vec![4, 3, 2, 1]);
+        assert_eq!((h.freed, h.binned, h.skipped, h.truncated), (7, 7, 0, false));
+    }
+
+    #[test]
+    fn history_skips_bad_lines_and_ignores_a_line_being_written() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        s.append_history(&[entry(1, CleanOutcome::Freed { bytes: 5 }, false)]).unwrap();
+        let mut f = OpenOptions::new().append(true).open(t.path().join("history.jsonl")).unwrap();
+        f.write_all(b"{oops\n{\"at\":2,\"pa").unwrap();
+        let h = s.read_history(10).unwrap();
+        assert_eq!((h.entries.len(), h.skipped), (1, 1));
+    }
+
+    #[test]
+    fn history_lines_from_before_run_ids_still_read() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        fs::write(
+            t.path().join("history.jsonl"),
+            "{\"at\":9,\"path\":\"C:\\\\x\",\"outcome\":{\"status\":\"freed\",\"bytes\":3},\"dryRun\":false}\n",
+        )
+        .unwrap();
+        let h = s.read_history(10).unwrap();
+        assert_eq!(h.entries[0].run, None);
+        assert_eq!(h.freed, 3);
+    }
+
+    #[test]
+    fn history_keeps_only_the_newest_but_totals_all() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().to_path_buf());
+        let many: Vec<_> = (1..=5).map(|i| entry(i, CleanOutcome::Freed { bytes: 1 }, false)).collect();
+        s.append_history(&many).unwrap();
+        let h = s.read_history(2).unwrap();
+        assert_eq!(h.entries.iter().map(|e| e.at).collect::<Vec<_>>(), vec![5, 4]);
+        assert!(h.truncated);
+        assert_eq!(h.freed, 5);
+    }
 
     #[test]
     fn schedule_round_trips_and_defaults_when_missing() {
@@ -554,6 +686,7 @@ mod tests {
             path: "p".into(),
             outcome: CleanOutcome::Freed { bytes: 5 },
             dry_run: false,
+            run: None,
         };
         s.append_history(std::slice::from_ref(&e)).unwrap();
         s.append_history(&[e]).unwrap();

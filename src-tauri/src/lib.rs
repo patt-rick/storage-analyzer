@@ -109,6 +109,7 @@ pub fn run() {
             clean_cmds::clean,
             clean_cmds::clean_cancel,
             clean_cmds::scan_status,
+            clean_cmds::get_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

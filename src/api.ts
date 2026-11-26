@@ -85,10 +85,18 @@ export interface HistoryEntry {
   run?: string;
 }
 
-/** The clean log, newest first; `skipped`: lines that couldn't be read. */
+/**
+ * The clean log: the newest entries (newest first), and totals over every
+ * line. `skipped`: lines that couldn't be read; `truncated`: older entries left out.
+ */
 export interface HistoryPage {
   entries: HistoryEntry[];
   skipped: number;
+  truncated: boolean;
+  /** Bytes real cleans freed. */
+  freed: number;
+  /** Bytes real cleans moved to the Recycle Bin. */
+  binned: number;
 }
 
 /** A clean's outcomes, plus notes that didn't stop it (e.g. history not written). */

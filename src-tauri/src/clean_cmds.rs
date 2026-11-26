@@ -321,11 +321,24 @@ struct HistoryLog<'a> {
     /// Keeps lines from the 4 workers whole.
     lock: Mutex<()>,
     warned: AtomicBool,
+    /// This clean's id, on every line it writes (the History page groups by it).
+    run: String,
+}
+
+/// A clean's id: time, process and a per-process counter, so two cleans
+/// can't share one even within a millisecond.
+fn new_run_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{millis:x}-{:x}-{:x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 impl<'a> HistoryLog<'a> {
     fn new(store: &'a Store) -> Self {
-        HistoryLog { store, lock: Mutex::new(()), warned: AtomicBool::new(false) }
+        HistoryLog { store, lock: Mutex::new(()), warned: AtomicBool::new(false), run: new_run_id() }
     }
 
     fn record(&self, path: &str, r: &CleanItemResult, dry_run: bool) -> Option<String> {
@@ -336,6 +349,7 @@ impl<'a> HistoryLog<'a> {
                 path: path.to_string(),
                 outcome: r.outcome.clone(),
                 dry_run,
+                run: Some(self.run.clone()),
             }])
         };
         match written {
@@ -371,6 +385,15 @@ pub async fn set_settings(state: State<'_, Arc<AppState>>, settings: Settings) -
             .map_err(|e| format!("Settings saved, but starting with Windows couldn't be changed: {e}"))
     })
     .await
+}
+
+/// Entries the History page gets at most (the totals still cover every line).
+const HISTORY_LIMIT: usize = 5_000;
+
+/// The clean log, newest first, for the History page.
+#[tauri::command]
+pub async fn get_history(state: State<'_, Arc<AppState>>) -> Result<crate::store::HistoryRead, String> {
+    blocking(state.inner().clone(), |st| st.store.read_history(HISTORY_LIMIT).map_err(|e| e.to_string())).await
 }
 
 /// Latest results, with the current exclusions applied (so "Never sweep this"
@@ -889,6 +912,21 @@ mod tests {
         let ok = Store::new(t.path().join("ok"));
         assert_eq!(HistoryLog::new(&ok).record("p", &r, false), None);
         assert!(t.path().join("ok/history.jsonl").exists());
+    }
+
+    #[test]
+    fn one_clean_writes_one_run_id_and_the_next_clean_another() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path().to_path_buf());
+        let r = CleanItemResult { id: "p".into(), outcome: CleanOutcome::Freed { bytes: 1 } };
+        let first = HistoryLog::new(&store);
+        first.record("a", &r, false);
+        first.record("b", &r, false);
+        HistoryLog::new(&store).record("c", &r, false);
+        let h = store.read_history(10).unwrap();
+        let runs: Vec<_> = h.entries.iter().map(|e| e.run.clone().unwrap()).collect();
+        assert_eq!(runs[1], runs[2]);
+        assert_ne!(runs[0], runs[1]);
     }
 
     #[test]
