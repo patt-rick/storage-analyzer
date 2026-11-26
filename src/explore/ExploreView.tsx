@@ -198,7 +198,7 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
               >
                 <span className="drive-name">{driveLabel(d.name)}</span>
                 <span className="drive-bar" aria-hidden="true">
-                  <i style={{ width: `${used}%` }} />
+                  <i className={used >= 90 ? "full" : undefined} style={{ width: `${used}%` }} />
                 </span>
                 <span className="drive-sub muted">
                   {humanSize(d.total - d.free)} of {humanSize(d.total)} used
@@ -290,7 +290,7 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
         </details>
       </aside>
 
-      <section className="explore-content">
+      <section className={`explore-content${summary ? "" : " before-scan"}`}>
         <nav className="breadcrumb" aria-label="Folder">
           {summary &&
             crumbs(summary.root_path, current).map((c, i) => (
@@ -304,6 +304,9 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
         </nav>
 
         <div className="tree-panel" role="list" aria-label="Folder contents">
+          {!summary && !scanning && (
+            <div className="explore-empty">Pick a drive or folder and press Scan to see what takes the space.</div>
+          )}
           {children && children.length === 0 && (
             <div className="row">
               <div className="name">(empty folder)</div>
@@ -337,7 +340,7 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
           )}
         </div>
 
-        <div className="explore-bottom">
+        <div className="explore-bottom" hidden={!summary}>
         <Treemap items={tiles} onOpen={(p) => void navigate(p)} onReveal={reveal} />
 
         <section className="extras">

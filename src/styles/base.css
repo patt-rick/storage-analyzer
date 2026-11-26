@@ -2,6 +2,11 @@
 html, body, #root { margin: 0; height: 100%; }
 body { -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--mint-soft); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #24332c; border-radius: 5px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: #33473e; }
+::-webkit-scrollbar-corner { background: transparent; }
 
 button {
   font: inherit; color: var(--text); background: transparent;

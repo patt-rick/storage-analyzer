@@ -4,6 +4,8 @@ import { Icon } from "../components/icons";
 import { humanSize, timeAgo } from "../format";
 import { groupRuns, historyTotals, STOPPED, type Run } from "./runs";
 
+const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
 /** Items listed per opened clean; the rest are counted. */
 const SHOWN_ITEMS = 50;
 
@@ -110,7 +112,7 @@ export function HistoryPage({
         </div>
         <div className="stat">
           <div className="muted">Last clean</div>
-          <div className="stat-value">{t.last ? timeAgo(t.last.at, now) : "—"}</div>
+          <div className="stat-value">{t.last ? capitalise(timeAgo(t.last.at, now)) : "—"}</div>
           <div className="muted small">
             {t.last ? `${clock(t.last.at)} · ${t.last.count} ${t.last.count === 1 ? "item" : "items"}` : ""}
           </div>

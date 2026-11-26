@@ -1,6 +1,6 @@
 /* Settings page: sections on the page background, rows edge to edge. */
 .settings-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.settings { flex: 1; overflow: auto; padding: 8px 28px 28px; max-width: 760px; width: 100%; }
+.settings { flex: 1; overflow: auto; padding: 8px max(28px, calc(100% - 788px)) 28px 28px; }
 .page-title { font-size: 20px; font-weight: 700; margin: 14px 0 0; }
 .notice { color: var(--amber); padding: 8px 0; }
 .set-row { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }

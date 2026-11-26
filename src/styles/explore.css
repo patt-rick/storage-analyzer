@@ -12,6 +12,7 @@
 .drive-name { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-bar { display: block; height: 5px; border-radius: 3px; background: var(--side); overflow: hidden; }
 .drive-bar i { display: block; height: 100%; background: var(--mint); }
+.drive-bar i.full { background: var(--amber); }
 .drive-sub { font-size: 12px; }
 .drive.folder .drive-name { font-weight: 400; color: var(--muted); }
 .drive.folder.active .drive-name { color: var(--text); }
@@ -40,7 +41,9 @@
 .crumb { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .crumb:hover { color: var(--text); text-decoration: underline; }
 .breadcrumb span:last-child .crumb { color: var(--text); }
+.breadcrumb:empty { border: 0; padding: 0; }
 .tree-panel { overflow: auto; min-height: 0; }
+.explore-empty { color: var(--muted); padding: 24px 4px; }
 .row { display: grid; grid-template-columns: 1fr 110px; align-items: center; padding: 8px 10px; position: relative; border-bottom: 1px solid var(--line); }
 .row.clickable { cursor: pointer; }
 .row:hover { background: var(--row); }
@@ -58,3 +61,5 @@
 .tabs button.active { color: var(--mint); box-shadow: inset 0 -2px 0 var(--mint); }
 .tabpane { overflow: auto; min-height: 0; flex: 1; }
 .tabpane .row { padding: 6px 4px; font-size: 12.5px; }
+.explore-content.before-scan { grid-template-rows: auto minmax(0, 1fr); }
+.explore-bottom[hidden] { display: none; }
