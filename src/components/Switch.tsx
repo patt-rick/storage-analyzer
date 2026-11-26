@@ -1,7 +1,12 @@
 import { useId, type ReactNode } from "react";
 
 /** An on/off setting: a `role="switch"` button named by its label text. */
-export function Switch(props: { checked: boolean; onChange: (on: boolean) => void; label: ReactNode; hint?: ReactNode }) {
+export function Switch(props: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  label: ReactNode;
+  hint?: ReactNode;
+}) {
   const labelId = useId();
   const hintId = useId();
   return (

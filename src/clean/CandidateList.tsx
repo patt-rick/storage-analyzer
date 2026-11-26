@@ -1,7 +1,8 @@
-import { useCallback, useId, useRef } from "react";
+import { useCallback, useId, useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Candidate, GitBadge } from "../api";
 import { rowTitle, type GroupBy, type Row } from "./grouping";
+import { Icon } from "../components/icons";
 import { humanSize, timeAgo } from "../format";
 
 const BADGE: Record<GitBadge, string> = {
@@ -40,6 +41,11 @@ export function CandidateList({
   filtered = false,
 }: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
+  // Size bars are relative to the largest item in the list.
+  const maxSize = useMemo(
+    () => rows.reduce((m, r) => (r.type === "item" ? Math.max(m, r.candidate.size ?? 0) : m), 0),
+    [rows],
+  );
   // Stable keys, so collapsing a group never hands a row another's DOM.
   // Prefixed: a project-view group key can equal a candidate id.
   const getItemKey = useCallback(
@@ -53,7 +59,7 @@ export function CandidateList({
     count: rows.length,
     getItemKey,
     getScrollElement: () => parentRef.current,
-    estimateSize: (i) => (rows[i].type === "group" ? 34 : 44),
+    estimateSize: (i) => (rows[i].type === "group" ? 40 : 46),
     overscan: 8,
   });
 
@@ -94,6 +100,7 @@ export function CandidateList({
                   now={now}
                   onToggle={onToggle}
                   onContextMenu={onContextMenu}
+                  maxSize={maxSize}
                 />
               )}
             </div>
@@ -130,8 +137,8 @@ function GroupRow(props: {
       />
       {props.onToggleOpen ? (
         <button className="disclosure" aria-expanded={props.open} onClick={props.onToggleOpen}>
-          <span aria-hidden="true" className="chevron">
-            {props.open ? "▾" : "▸"}
+          <span aria-hidden="true" className={`chev${props.open ? " open" : ""}`}>
+            <Icon name="chevron" size={14} />
           </span>
           <span className="group-label" title={props.label}>
             {props.label}
@@ -156,6 +163,7 @@ function ItemRow(props: {
   now: number;
   onToggle: (c: Candidate) => void;
   onContextMenu: (c: Candidate, x: number, y: number) => void;
+  maxSize: number;
 }) {
   const { c } = props;
   const named = c.kind !== "projectFolder" || props.groupBy === "project";
@@ -189,7 +197,14 @@ function ItemRow(props: {
       </div>
       <span className="age">{c.lastTouched == null ? "" : timeAgo(c.lastTouched, props.now)}</span>
       <span className={`badge ${c.badge}`}>{BADGE[c.badge]}</span>
-      <span className="size">{c.size == null ? "measuring…" : humanSize(c.size)}</span>
+      <span className="size">
+        {c.size == null ? "measuring…" : humanSize(c.size)}
+        <i
+          className={`size-bar kind-${c.kind}`}
+          aria-hidden="true"
+          style={{ width: `${props.maxSize > 0 ? Math.max(2, ((c.size ?? 0) / props.maxSize) * 100) : 0}%` }}
+        />
+      </span>
     </div>
   );
 }

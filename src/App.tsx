@@ -1,47 +1,65 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { events } from "./api";
 import { Titlebar } from "./components/Titlebar";
-import { CleanView } from "./clean/CleanView";
+import { Sidebar, type Page } from "./components/Sidebar";
+import { CleanView, type CleanStatus } from "./clean/CleanView";
 import { ExploreView } from "./explore/ExploreView";
+import { HistoryPage } from "./history/HistoryPage";
+import { SettingsPage } from "./settings/SettingsPage";
+import { humanSize } from "./format";
 
-type Tab = "clean" | "explore";
-
-/** Clean (the default) and Explore. Both stay mounted, so switching never loses a scan. */
+/**
+ * The shell: a sidebar and four pages. Every page stays mounted, so switching
+ * never loses a scan or unsaved settings. Clean's <main> comes first (the
+ * dialogs' focus fallback looks for the first one).
+ */
 export function App() {
-  const [tab, setTab] = useState<Tab>("clean");
+  const [page, setPage] = useState<Page>("clean");
+  const [clean, setClean] = useState<CleanStatus>({ reclaimable: 0, busy: false });
+  const [settingsRev, setSettingsRev] = useState(0);
+  const [cleanRev, setCleanRev] = useState(0);
+  const [exploreBusy, setExploreBusy] = useState(false);
+  const [freed, setFreed] = useState(0);
 
-  // "Rescan now" from the tray runs in the Clean tab: show it.
+  // "Rescan now" from the tray runs on the Clean page: show it.
   useEffect(() => {
-    const off = events.onRescanRequested(() => setTab("clean"));
+    const off = events.onRescanRequested(() => setPage("clean"));
     return () => void off.then((f) => f());
   }, []);
 
-  const tabButton = (id: Tab, label: string) => (
-    <button
-      role="tab"
-      id={`tab-${id}`}
-      aria-selected={tab === id}
-      aria-controls={`panel-${id}`}
-      className={tab === id ? "active" : ""}
-      onClick={() => setTab(id)}
-    >
-      {label}
-    </button>
+  const onCleaned = useCallback(() => setCleanRev((r) => r + 1), []);
+  const onSaved = useCallback(() => setSettingsRev((r) => r + 1), []);
+
+  const panel = (id: Page, label: string, children: React.ReactNode) => (
+    <main className="main" id={`page-${id}`} aria-label={label} tabIndex={-1} hidden={page !== id}>
+      {children}
+    </main>
   );
 
   return (
     <div className="app">
       <Titlebar />
-      <div className="app-tabs" role="tablist" aria-label="Sweep">
-        {tabButton("clean", "Clean")}
-        {tabButton("explore", "Explore")}
+      <div className="shell">
+        <Sidebar
+          page={page}
+          onPage={setPage}
+          hints={{
+            clean: clean.reclaimable > 0 ? humanSize(clean.reclaimable) : undefined,
+            exploreBusy,
+            history: freed > 0 ? `${humanSize(freed)} freed` : undefined,
+          }}
+        />
+        <div className="pages">
+          {panel("clean", "Clean", <CleanView settingsRev={settingsRev} onStatus={setClean} onCleaned={onCleaned} />)}
+          {panel("explore", "Explore", <ExploreView onScanning={setExploreBusy} />)}
+          {panel("history", "History", <HistoryPage active={page === "history"} rev={cleanRev} onFreed={setFreed} />)}
+          {panel(
+            "settings",
+            "Settings",
+            <SettingsPage active={page === "settings"} busy={clean.busy} onSaved={onSaved} />,
+          )}
+        </div>
       </div>
-      <main className="main" id="panel-clean" role="tabpanel" aria-labelledby="tab-clean" tabIndex={-1} hidden={tab !== "clean"}>
-        <CleanView />
-      </main>
-      <main className="main" id="panel-explore" role="tabpanel" aria-labelledby="tab-explore" tabIndex={-1} hidden={tab !== "explore"}>
-        <ExploreView />
-      </main>
     </div>
   );
 }

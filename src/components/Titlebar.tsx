@@ -4,9 +4,7 @@ export function Titlebar() {
   const w = getCurrentWindow();
   return (
     <div className="titlebar" data-tauri-drag-region data-modal-exempt>
-      <span className="titlebar-name" data-tauri-drag-region>
-        Sweep
-      </span>
+      <div className="titlebar-drag" data-tauri-drag-region />
       <div className="titlebar-controls">
         <button aria-label="Minimize" onClick={() => void w.minimize()}>
           &#x2013;

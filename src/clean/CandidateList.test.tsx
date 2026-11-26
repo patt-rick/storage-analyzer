@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { CandidateList } from "./CandidateList";
-import { SummaryBar } from "./SummaryBar";
+import { Hero } from "./Hero";
 import { flatten, groupCandidates, totals } from "./grouping";
 import { cacheCand, cand, dockerCand } from "./testData";
 import { humanSize } from "../format";
@@ -21,7 +21,7 @@ test("5,000 candidates: totals are exact and only visible rows render", () => {
   const t = totals(items, sel);
   render(
     <>
-      <SummaryBar reclaimable={t.reclaimable} selected={t.selected} count={t.count} />
+      <Hero reclaimable={t.reclaimable} selected={t.selected} ticked={sel.size} count={t.count} noun="folders" mode={null} />
       <CandidateList
         rows={flatten(groupCandidates(items, "project"))}
         groupBy="project"

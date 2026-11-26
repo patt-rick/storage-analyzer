@@ -37,7 +37,7 @@ test("focus starts on Cancel and Escape cancels", () => {
   const cancel = vi.fn();
   render(<ConfirmDialog items={items} dryRun={false} onConfirm={() => {}} onCancel={cancel} />);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.getByRole("dialog", { name: /^Reclaim/ }).getAttribute("aria-modal")).toBe("true");
+  expect(screen.getByRole("dialog", { name: /^Delete/ }).getAttribute("aria-modal")).toBe("true");
   fireEvent.keyDown(window, { key: "Escape" });
   expect(cancel).toHaveBeenCalled();
 });
@@ -143,8 +143,12 @@ test("no cache sentence when only project folders are selected", () => {
 });
 
 test("the cache sentence spells out the fallback", () => {
-  render(<ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
-  expect(screen.getByText(/If the tool isn't installed, the folder is deleted instead \(never the pnpm store\)/)).toBeTruthy();
+  render(
+    <ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />,
+  );
+  expect(
+    screen.getByText(/If the tool isn't installed, the folder is deleted instead \(never the pnpm store\)/),
+  ).toBeTruthy();
 });
 
 const gradle = cacheCand({ id: "cache:gradle", folder: "Gradle caches", size: 3_000_000_000 });
@@ -197,7 +201,9 @@ test("a pnpm store says it is only pruned", () => {
   const { unmount } = render(<ConfirmDialog items={[pnpm]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
   expect(screen.getByText(/only pruned: it frees what no project uses/)).toBeTruthy();
   unmount();
-  render(<ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  render(
+    <ConfirmDialog items={[cacheCand({ id: "cache:npm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />,
+  );
   expect(screen.queryByText(/only pruned/)).toBeNull();
 });
 
@@ -207,7 +213,9 @@ test("no pnpm sentence on a dry run", () => {
 });
 
 test("the dialog is described by its explanatory paragraphs", () => {
-  render(<ConfirmDialog items={[cacheCand({ id: "cache:pnpm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />);
+  render(
+    <ConfirmDialog items={[cacheCand({ id: "cache:pnpm" })]} dryRun={false} onConfirm={() => {}} onCancel={() => {}} />,
+  );
   const dialog = screen.getByRole("dialog");
   const ids = (dialog.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
   expect(ids.length).toBe(3);
@@ -239,7 +247,11 @@ test("Docker items are listed with what goes and how", () => {
           id: "docker:dangling-images",
           folder: "Dangling images",
           size: 3000,
-          docker: { context: "desktop-linux", endpoint: "npipe:////./pipe/x", items: [{ id: "sha256:3", labels: ["333333333333"] }] },
+          docker: {
+            context: "desktop-linux",
+            endpoint: "npipe:////./pipe/x",
+            items: [{ id: "sha256:3", labels: ["333333333333"] }],
+          },
         }),
       ]}
       dryRun={false}
@@ -259,14 +271,24 @@ test("Docker items are listed with what goes and how", () => {
 });
 
 test("a dry run doesn't explain how Docker items go", () => {
-  render(<ConfirmDialog items={[dockerCand({ id: "docker:build-cache" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  render(
+    <ConfirmDialog
+      items={[dockerCand({ id: "docker:build-cache" })]}
+      dryRun
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
   expect(screen.getByRole("dialog").textContent).not.toContain("compacted");
 });
 
 test("Android items are listed and how they go is said", () => {
   render(
     <ConfirmDialog
-      items={[androidCand({ id: "android:build-tools:35.0.0", size: 139_000_000 }), androidCand({ id: "android:avd:Pixel", folder: "Pixel", size: 2000 })]}
+      items={[
+        androidCand({ id: "android:build-tools:35.0.0", size: 139_000_000 }),
+        androidCand({ id: "android:avd:Pixel", folder: "Pixel", size: 2000 }),
+      ]}
       dryRun={false}
       onConfirm={() => {}}
       onCancel={() => {}}
@@ -280,7 +302,14 @@ test("Android items are listed and how they go is said", () => {
 });
 
 test("a dry run doesn't explain how Android items go", () => {
-  render(<ConfirmDialog items={[androidCand({ id: "android:build-tools:35.0.0" })]} dryRun onConfirm={() => {}} onCancel={() => {}} />);
+  render(
+    <ConfirmDialog
+      items={[androidCand({ id: "android:build-tools:35.0.0" })]}
+      dryRun
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />,
+  );
   expect(screen.getByRole("dialog").textContent).not.toContain("Emulators are deleted");
 });
 
@@ -300,4 +329,21 @@ test("Recycle Bin mode says the items can be restored and what can't go there", 
   expect(dialog.textContent).toContain("A tool's clean can't go to the Recycle Bin");
   expect(screen.getByRole("button", { name: "Move to Recycle Bin" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Delete permanently" })).toBeNull();
+});
+
+test.each([
+  [{ dryRun: true, recycle: false }, [cand({ id: "a" })], /^Dry run: check /, "primary"],
+  [{ dryRun: false, recycle: false }, [cand({ id: "a" })], /^Delete .* permanently\?/, "danger"],
+  [{ dryRun: false, recycle: true }, [cand({ id: "a" })], /^Move .* to the Recycle Bin\?/, "primary"],
+  [
+    { dryRun: false, recycle: true },
+    [cand({ id: "a" }), dockerCand({ id: "docker:build-cache" })],
+    /^Clean .*\? Some items are deleted permanently/,
+    "danger",
+  ],
+])("the heading says what will happen (%j)", (mode, items, heading, button) => {
+  render(<ConfirmDialog items={items} {...mode} onConfirm={() => {}} onCancel={() => {}} />);
+  expect(screen.getByRole("dialog", { name: heading })).toBeTruthy();
+  const buttons = screen.getAllByRole("button");
+  expect(buttons[buttons.length - 1].className).toBe(button);
 });

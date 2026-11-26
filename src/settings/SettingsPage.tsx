@@ -185,7 +185,10 @@ export function SettingsPage({
           <button
             onClick={() =>
               void api.listDrives().then(
-                (ds) => setForm((f) => f && { ...f, s: { ...f.s, roots: [...new Set([...f.s.roots, ...ds.map((d) => d.name)])] } }),
+                (ds) =>
+                  setForm(
+                    (f) => f && { ...f, s: { ...f.s, roots: [...new Set([...f.s.roots, ...ds.map((d) => d.name)])] } },
+                  ),
                 (e) => setError(String(e)),
               )
             }
@@ -263,7 +266,9 @@ export function SettingsPage({
       {dirty && (
         <div className="save-bar" role="region" aria-label="Unsaved changes">
           <span className="save-bar-text">
-            {busy ? "You have unsaved changes. Saving waits until the scan or clean finishes." : "You have unsaved changes"}
+            {busy
+              ? "You have unsaved changes. Saving waits until the scan or clean finishes."
+              : "You have unsaved changes"}
           </span>
           <button onClick={() => setForm(formOf(saved))}>Discard</button>
           <button className="primary" disabled={busy || saving} onClick={() => void save()}>

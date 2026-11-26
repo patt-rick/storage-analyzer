@@ -131,7 +131,7 @@ test("folders with something in them open; files and empty folders don't; right-
   await scanned();
   h.api.getChildren.mockResolvedValueOnce([node("me", GB, true, 1, "C:\\Users")]);
   fireEvent.click(screen.getByText(/Users/));
-  await screen.findByText(/📁 me/);
+  await screen.findByText(/^\s*me$/);
   expect(h.api.getChildren).toHaveBeenLastCalledWith("C:\\Users");
   const crumb = within(screen.getByRole("navigation", { name: "Folder" }));
   expect(crumb.getByRole("button", { name: "Users" })).toBeTruthy();

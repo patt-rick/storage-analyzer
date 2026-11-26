@@ -12,6 +12,7 @@ import {
 } from "./exploreApi";
 import { effectiveExcludes, loadExcludePrefs, saveExcludePrefs, type ExcludePrefs } from "./exclusions";
 import { Treemap } from "./Treemap";
+import { Icon } from "../components/icons";
 
 /** Children arrive largest first; more rows than this hurt and add nothing. */
 export const MAX_ROWS = 500;
@@ -51,7 +52,7 @@ export function crumbs(root: string, current: string): { label: string; path: st
 const driveSub = (d: DriveInfo) => `${humanSize(d.free)} free / ${humanSize(d.total)}`;
 
 /** The storage analyzer: scan a drive or folder, browse it as a tree and a treemap. */
-export function ExploreView() {
+export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => void } = {}) {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [target, setTarget] = useState<Target | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -72,6 +73,10 @@ export function ExploreView() {
   // One scan at a time, whatever the button's state.
   const busy = useRef(false);
   const hideTimer = useRef<number | undefined>(undefined);
+  // The sidebar shows a spinner while a scan runs.
+  const scanningCb = useRef(onScanning);
+  scanningCb.current = onScanning;
+  useEffect(() => scanningCb.current?.(scanning), [scanning]);
 
   useEffect(() => {
     exploreApi.listDrives().then(
@@ -173,70 +178,50 @@ export function ExploreView() {
 
   return (
     <div className="explore">
-      <nav className="rail" aria-label="Drives">
-        {drives.map((d) => (
-          <button
-            key={d.name}
-            className={`rail-pill${target?.path === d.name ? " active" : ""}`}
-            title={`${d.name}  —  ${driveSub(d)}`}
-            onClick={() => {
-              setTarget({ path: d.name, title: d.name, sub: driveSub(d), driveTotal: d.total });
-              setHint(null);
-            }}
-          >
-            {driveLabel(d.name)}
-          </button>
-        ))}
-        <div className="rail-spacer" />
-        <button
-          className={`rail-pill rail-action${target && target.driveTotal === null ? " active" : ""}`}
-          title="Choose folder…"
-          aria-label="Choose folder"
-          onClick={() => void pickFolder().catch((e) => setError(String(e)))}
-        >
-          📁
-        </button>
-      </nav>
-
       <aside className="explore-side">
-        <div className="target-head">
-          <div className="target-name">{target?.title ?? "Choose a drive"}</div>
-          <div className="target-sub">{hint ?? target?.sub ?? "Pick a drive or folder to scan"}</div>
-        </div>
+        <h2 className="sec">Drives</h2>
+        <nav className="drives" aria-label="Drives">
+          {drives.map((d) => {
+            const on = target?.path === d.name;
+            const used = d.total > 0 ? ((d.total - d.free) / d.total) * 100 : 0;
+            return (
+              <button
+                key={d.name}
+                className={`drive${on ? " active" : ""}`}
+                aria-label={driveLabel(d.name)}
+                aria-pressed={on}
+                title={`${d.name}  —  ${driveSub(d)}`}
+                onClick={() => {
+                  setTarget({ path: d.name, title: d.name, sub: driveSub(d), driveTotal: d.total });
+                  setHint(null);
+                }}
+              >
+                <span className="drive-name">{driveLabel(d.name)}</span>
+                <span className="drive-bar" aria-hidden="true">
+                  <i style={{ width: `${used}%` }} />
+                </span>
+                <span className="drive-sub muted">
+                  {humanSize(d.total - d.free)} of {humanSize(d.total)} used
+                </span>
+              </button>
+            );
+          })}
+          <button
+            className={`drive folder${target && target.driveTotal === null ? " active" : ""}`}
+            aria-label="Choose folder"
+            aria-pressed={!!target && target.driveTotal === null}
+            onClick={() => void pickFolder().catch((e) => setError(String(e)))}
+          >
+            <span className="drive-name">
+              <Icon name="folder" size={14} /> {target && target.driveTotal === null ? target.title : "Choose a folder…"}
+            </span>
+          </button>
+        </nav>
+
+        <div className="target-sub muted">{hint ?? target?.sub ?? "Pick a drive or folder to scan"}</div>
         <button className="primary scan-btn" disabled={scanning} onClick={() => void runScan()}>
           Scan
         </button>
-
-        <details className="exclude">
-          <summary>
-            <span>Exclusions</span>
-            {exclusionCount > 0 && <span className="exclude-count">{exclusionCount}</span>}
-          </summary>
-          <label className="exclude-toggle">
-            <input
-              type="checkbox"
-              checked={prefs.system}
-              onChange={(e) => updatePrefs({ ...prefs, system: e.target.checked })}
-            />
-            <span>Skip system files &amp; folders</span>
-          </label>
-          <label className="exclude-field-label" htmlFor="exclude-custom">
-            Custom patterns
-          </label>
-          <textarea
-            id="exclude-custom"
-            className="exclude-custom"
-            rows={4}
-            spellCheck={false}
-            placeholder={"One per line, e.g.\nnode_modules\n*.tmp\ncache*"}
-            value={prefs.custom}
-            onChange={(e) => updatePrefs({ ...prefs, custom: e.target.value })}
-          />
-          <div className="exclude-hint">
-            Matches names anywhere. <code>*</code> and <code>?</code> wildcards. A whole drive takes a while and
-            needs memory for every file it holds.
-          </div>
-        </details>
 
         {progress && (
           <div className="progress" role="status">
@@ -272,6 +257,37 @@ export function ExploreView() {
             Drive: {humanSize(summary.drive_free)} free / {humanSize(summary.drive_total)}
           </div>
         )}
+
+        <details className="exclude">
+          <summary>
+            <span>Exclusions</span>
+            {exclusionCount > 0 && <span className="exclude-count">{exclusionCount}</span>}
+          </summary>
+          <label className="exclude-toggle">
+            <input
+              type="checkbox"
+              checked={prefs.system}
+              onChange={(e) => updatePrefs({ ...prefs, system: e.target.checked })}
+            />
+            <span>Skip system files &amp; folders</span>
+          </label>
+          <label className="exclude-field-label" htmlFor="exclude-custom">
+            Custom patterns
+          </label>
+          <textarea
+            id="exclude-custom"
+            className="exclude-custom"
+            rows={4}
+            spellCheck={false}
+            placeholder={"One per line, e.g.\nnode_modules\n*.tmp\ncache*"}
+            value={prefs.custom}
+            onChange={(e) => updatePrefs({ ...prefs, custom: e.target.value })}
+          />
+          <div className="exclude-hint">
+            Matches names anywhere. <code>*</code> and <code>?</code> wildcards. A whole drive takes a while and
+            needs memory for every file it holds.
+          </div>
+        </details>
       </aside>
 
       <section className="explore-content">
@@ -308,7 +324,7 @@ export function ExploreView() {
               >
                 <div className="fill" style={{ width: `${percent(c.size, maxChild)}%` }} />
                 <div className="name">
-                  {c.is_dir ? "📁" : "📄"} {c.name}
+                  <Icon name={c.is_dir ? "folder" : "file"} size={14} /> {c.name}
                 </div>
                 <div className="size">{humanSize(c.size)}</div>
               </div>
@@ -321,6 +337,7 @@ export function ExploreView() {
           )}
         </div>
 
+        <div className="explore-bottom">
         <Treemap items={tiles} onOpen={(p) => void navigate(p)} onReveal={reveal} />
 
         <section className="extras">
@@ -349,7 +366,9 @@ export function ExploreView() {
                       reveal(f.path);
                     }}
                   >
-                    <div className="name">📄 {f.name}</div>
+                    <div className="name">
+                      <Icon name="file" size={14} /> {f.name}
+                    </div>
                     <div className="size">{humanSize(f.size)}</div>
                   </div>
                 ))
@@ -376,6 +395,7 @@ export function ExploreView() {
             </div>
           )}
         </section>
+        </div>
       </section>
     </div>
   );

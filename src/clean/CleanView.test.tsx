@@ -97,7 +97,7 @@ beforeEach(() => {
 
 async function confirm() {
   fireEvent.click(screen.getByRole("button", { name: /^Reclaim/ }));
-  const dialog = await screen.findByRole("dialog", { name: /^(Reclaim|Dry run)/ });
+  const dialog = await screen.findByRole("dialog", { name: /^(Delete|Move|Clean|Dry run)/ });
   return dialog;
 }
 
@@ -144,15 +144,9 @@ test("hook errors are shown to the user", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe("Couldn't read settings, try again");
 });
 
-test("settings panel shows a read error instead of a blank screen", async () => {
+test("the Clean page has no Settings button (Settings is a page now)", () => {
   render(<CleanView />);
-  await waitFor(() => expect(h.api.getSettings).toHaveBeenCalled());
-  h.api.getSettings.mockRejectedValue("Couldn't read settings, try again");
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  const dialog = await screen.findByRole("dialog", { name: "Settings" });
-  await waitFor(() => expect(dialog.textContent).toContain("Couldn't read settings, try again"));
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
 });
 
 async function neverSweepVia(path: string) {
@@ -237,21 +231,29 @@ test("a real clean that freed nothing does not claim to be a dry run or a succes
   expect(s.textContent).toContain("Nothing was freed; 1 skipped.");
 });
 
-test("saving settings reloads the results so new exclusions show", async () => {
-  h.api.setSettings.mockResolvedValue(undefined);
-  render(<CleanView />);
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
-  await waitFor(() => expect(h.scan!.reload).toHaveBeenCalled());
+test("settings saved on their page reload the results and re-read the mode", async () => {
+  const { rerender } = render(<CleanView settingsRev={0} />);
+  await waitFor(() => expect(h.api.getSettings).toHaveBeenCalledTimes(1));
+  expect(h.scan!.reload).not.toHaveBeenCalled();
+  h.api.getSettings.mockResolvedValue(settings({ dryRun: true }));
+  rerender(<CleanView settingsRev={1} />);
+  await waitFor(() => expect(h.scan!.reload).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText(/Dry run: nothing will be deleted/)).toBeTruthy();
 });
 
-test("cancelling settings does not reload", async () => {
-  render(<CleanView />);
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  await screen.findByRole("button", { name: "Save" });
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(h.scan!.reload).not.toHaveBeenCalled();
+test("the page reports what can be reclaimed and when it is busy", async () => {
+  const onStatus = vi.fn();
+  render(<CleanView onStatus={onStatus} />);
+  await waitFor(() => expect(onStatus).toHaveBeenCalledWith({ reclaimable: 1000, busy: false }));
+});
+
+test("a finished clean is reported, even one that failed part way", async () => {
+  const onCleaned = vi.fn();
+  render(<CleanView onCleaned={onCleaned} />);
+  h.api.clean.mockRejectedValueOnce("lost the scan");
+  await confirm();
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await waitFor(() => expect(onCleaned).toHaveBeenCalledTimes(1));
 });
 
 test("Never sweep this is disabled while a clean runs", async () => {
@@ -373,12 +375,11 @@ test("Rescan now in the tray is ignored while the confirm dialog is open", async
   expect(h.scan!.start).not.toHaveBeenCalled();
 });
 
-test("Rescan now in the tray is ignored while Settings is open", async () => {
+test("Rescan now in the tray scans with the saved settings (unsaved Settings edits don't block it)", async () => {
   render(<CleanView />);
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  await screen.findByRole("dialog", { name: "Settings" });
+  await waitFor(() => expect(h.rescan).not.toBeNull());
   act(() => h.rescan!());
-  expect(h.scan!.start).not.toHaveBeenCalled();
+  expect(h.scan!.start).toHaveBeenCalledTimes(1);
 });
 
 test("Rescan now in the tray is ignored while a clean runs", async () => {

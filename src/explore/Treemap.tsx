@@ -4,7 +4,7 @@ import type { TreemapItem } from "./exploreApi";
 import { clip, hitTest, squarify, type Rect } from "./squarify";
 
 // Muted Discord-style palette: saturated enough to read, never neon-bright.
-const PALETTE = ["#5865f2", "#3ba55c", "#e0a23c", "#4a9eda", "#b06fd6", "#d96f6f", "#58b9b0"];
+const PALETTE = ["#1e6b50", "#1c5a6b", "#6b5420", "#463468", "#2f5a44", "#27506e", "#5e3a4c"];
 const FONT = '"gg sans", "Segoe UI", system-ui, sans-serif';
 
 /**
@@ -44,7 +44,7 @@ export function Treemap(props: {
       ctx.fillStyle = PALETTE[i % PALETTE.length];
       ctx.fillRect(r.x, r.y, r.w, r.h);
       // Seams in the panel colour so tiles read as inset cards.
-      ctx.strokeStyle = "rgba(43,45,49,.85)";
+      ctx.strokeStyle = "rgba(15,21,19,.9)";
       ctx.lineWidth = 1;
       ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
       if (r.w > 46 && r.h > 18) {
@@ -58,7 +58,7 @@ export function Treemap(props: {
       }
     });
     if (layout.current.length === 0) {
-      ctx.fillStyle = "#949ba4";
+      ctx.fillStyle = "#7f948c";
       ctx.font = `13px ${FONT}`;
       ctx.fillText("Nothing to display", 12, 24);
     }

@@ -7,8 +7,9 @@ import { ContextMenu } from "./ContextMenu";
 import { FindBar } from "./FindBar";
 import { filterCandidates, hiddenTicked, isFiltering, kindsPresent, type KindFilter, type SortBy } from "./find";
 import { flatten, groupCandidates, noun, totals, type GroupBy } from "./grouping";
-import { SettingsPanel } from "./SettingsPanel";
-import { SummaryBar } from "./SummaryBar";
+import { Hero } from "./Hero";
+import { KindBar } from "./KindBar";
+import { Icon } from "../components/icons";
 import { useScan } from "./useScan";
 
 function freedOf(r: CleanItemResult): number {
@@ -81,7 +82,23 @@ interface Confirming {
   recycle: boolean;
 }
 
-export function CleanView() {
+export interface CleanStatus {
+  reclaimable: number;
+  /** A scan or clean runs. */
+  busy: boolean;
+}
+
+export function CleanView({
+  settingsRev = 0,
+  onStatus,
+  onCleaned,
+}: {
+  /** Bumped when Settings saved: re-read them and reload the results. */
+  settingsRev?: number;
+  onStatus?: (s: CleanStatus) => void;
+  /** A clean ended (even one that failed part way: items may be gone). */
+  onCleaned?: () => void;
+} = {}) {
   const scan = useScan();
   const [groupBy, setGroupBy] = useState<GroupBy>("project");
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -94,7 +111,6 @@ export function CleanView() {
     items: Candidate[];
   } | null>(null);
   const [menu, setMenu] = useState<{ c: Candidate; x: number; y: number } | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [query, setQuery] = useState("");
@@ -170,6 +186,8 @@ export function CleanView() {
   const attached = useRef(false);
   const reload = useRef(scan.reload);
   reload.current = scan.reload;
+  const cleanedCb = useRef(onCleaned);
+  cleanedCb.current = onCleaned;
 
   useEffect(() => {
     let disposed = false;
@@ -185,6 +203,7 @@ export function CleanView() {
       attached.current = false;
       setCleaning(null);
       setStopping(false);
+      cleanedCb.current?.();
       void reload.current().catch((e) => setError(String(e)));
     }
     // Listening first: a clean ending from here on is seen.
@@ -249,6 +268,8 @@ export function CleanView() {
       setCleaning(null);
       setStopping(false);
       reclaiming.current = false;
+      // Even a refused or failed clean may have removed items already.
+      cleanedCb.current?.();
     }
   }
 
@@ -276,11 +297,25 @@ export function CleanView() {
   }
 
   const busy = scan.scanning || cleaning !== null;
-  // "Rescan now" from the tray: the page's own Rescan, unless something is
-  // in the way (a dialog open, a scan or clean running).
+  // For the sidebar (reclaimable size) and Settings (Save waits while busy).
+  const statusCb = useRef(onStatus);
+  statusCb.current = onStatus;
+  useEffect(() => statusCb.current?.({ reclaimable: t.reclaimable, busy }), [t.reclaimable, busy]);
+
+  // Settings saved on their page: use them, and show the results with the new exclusions.
+  const firstRev = useRef(settingsRev);
+  useEffect(() => {
+    if (settingsRev === firstRev.current) return;
+    void api.getSettings().then(setSettings, (e) => setError(String(e)));
+    void reload.current().catch((e) => setError(String(e)));
+  }, [settingsRev]);
+
+  // "Rescan now" from the tray: the page's own Rescan (with the saved
+  // settings), unless something is in the way (the confirm dialog open, a
+  // scan or clean running).
   const rescanFromTray = useRef<() => void>(() => {});
   rescanFromTray.current = () => {
-    if (busy || confirming || showSettings) return;
+    if (busy || confirming) return;
     setError(null);
     void scan.start().catch((e) => setError(String(e)));
   };
@@ -297,9 +332,22 @@ export function CleanView() {
   };
   const shownError = error ?? scan.error;
 
+  const mode = settings?.dryRun
+    ? "Dry run: nothing will be deleted"
+    : settings?.recycle
+      ? "Recycle Bin mode: what Sweep deletes can be restored"
+      : null;
+
   return (
-    <>
-      <SummaryBar reclaimable={t.reclaimable} selected={t.selected} count={t.count} noun={noun(cands, t.count)}>
+    <div className="clean">
+      <Hero
+        reclaimable={t.reclaimable}
+        selected={t.selected}
+        ticked={selected.length}
+        count={t.count}
+        noun={noun(cands, t.count)}
+        mode={mode}
+      >
         {scan.scanning ? (
           <button onClick={() => void scan.cancel()}>Cancel scan</button>
         ) : (
@@ -310,7 +358,7 @@ export function CleanView() {
               void scan.start().catch((e) => setError(String(e)));
             }}
           >
-            Rescan
+            <Icon name="refresh" size={14} /> Rescan
           </button>
         )}
         {cleaning && (
@@ -318,25 +366,12 @@ export function CleanView() {
             {stopping ? "Stopping…" : "Stop after current items"}
           </button>
         )}
-        <button disabled={busy} onClick={() => setShowSettings(true)}>
-          Settings
-        </button>
-        <button className="primary" disabled={busy || selected.length === 0} onClick={() => void openConfirm()}>
+        <button className="primary big" disabled={busy || selected.length === 0} onClick={() => void openConfirm()}>
           {cleaning ? `Cleaning ${cleaning.done}/${cleaning.total}…` : `Reclaim ${humanSize(t.selected)}`}
         </button>
-      </SummaryBar>
+      </Hero>
 
-      <div className="toolbar">
-        Group by
-        <button className={groupBy === "project" ? "active" : ""} onClick={() => setGroupBy("project")}>
-          Project
-        </button>
-        <button className={groupBy === "kind" ? "active" : ""} onClick={() => setGroupBy("kind")}>
-          Kind
-        </button>
-        {settings?.dryRun && <span>Dry run is on: nothing will be deleted</span>}
-        {settings?.recycle && !settings.dryRun && <span>Recycle Bin mode: what Sweep deletes can be restored</span>}
-      </div>
+      <KindBar cands={cands} />
 
       <FindBar
         query={query}
@@ -346,6 +381,8 @@ export function CleanView() {
         kinds={kinds}
         tickedOnly={only !== null}
         onTickedOnly={changeTickedOnly}
+        groupBy={groupBy}
+        onGroupBy={setGroupBy}
         sort={sort}
         onSort={setSort}
         onExpandAll={openAll}
@@ -355,13 +392,13 @@ export function CleanView() {
       />
 
       {shownError && (
-        <div className="error" role="alert">
+        <div className="status-line error" role="alert">
           {shownError}
         </div>
       )}
       {summary && (
-        <div className="toolbar" role="status">
-          {cleanSummary(summary.results, summary.dryRun, summary.items)}
+        <div className={`status-line${problems.length ? " warn" : " ok"}`} role="status">
+          <span>{cleanSummary(summary.results, summary.dryRun, summary.items)}</span>
           {summary.notes.map((n) => (
             <span key={n}>{n}</span>
           ))}
@@ -414,6 +451,7 @@ export function CleanView() {
             : scan.result?.finishedAt
               ? `Scanned ${timeAgo(scan.result.finishedAt, now)}`
               : ""}
+          {settings && settings.roots.length > 0 && ` · ${settings.roots.join(", ")}`}
         </span>
         {!!scan.result?.skippedDirs && <span>{scan.result.skippedDirs} folders couldn't be read</span>}
       </div>
@@ -425,19 +463,6 @@ export function CleanView() {
           recycle={confirming.recycle}
           onConfirm={() => void reclaim(confirming)}
           onCancel={() => setConfirming(null)}
-        />
-      )}
-      {showSettings && (
-        <SettingsPanel
-          busy={cleaning !== null}
-          onClose={(saved, warning) => {
-            setShowSettings(false);
-            if (!saved) return;
-            setSettings(saved);
-            if (warning) setError(warning);
-            // New exclusions apply to the rows on screen right away.
-            void scan.reload().catch((e) => setError(String(e)));
-          }}
         />
       )}
       {menu && (
@@ -454,6 +479,6 @@ export function CleanView() {
           onClose={closeMenu}
         />
       )}
-    </>
+    </div>
   );
 }

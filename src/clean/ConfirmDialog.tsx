@@ -40,6 +40,9 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
   const hasDocker = !dryRun && docker.length > 0;
   const android = items.filter((c) => c.kind === "android").sort((a, b) => (b.size ?? -1) - (a.size ?? -1));
   const hasAndroid = !dryRun && android.length > 0;
+  // In Recycle Bin mode, what still goes for good: a tool's own clean, Docker.
+  const forGood = hasTool || hasDocker;
+  const size = humanSize(total);
   const described = [
     mainId,
     hasTool && toolId,
@@ -55,9 +58,22 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
 
   return createPortal(
     <div className="modal-backdrop" ref={modalRef}>
-      <div className="modal" role="dialog" aria-modal="true" aria-labelledby={headingId} aria-describedby={described} tabIndex={-1}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={headingId}
+        aria-describedby={described}
+        tabIndex={-1}
+      >
         <h2 id={headingId}>
-          {dryRun ? "Dry run" : "Reclaim"} {humanSize(total)}
+          {dryRun
+            ? `Dry run: check ${size}?`
+            : !recycle
+              ? `Delete ${size} permanently?`
+              : forGood
+                ? `Clean ${size}? Some items are deleted permanently`
+                : `Move ${size} to the Recycle Bin?`}
           {unmeasured > 0 && ` (${unmeasured} not yet measured)`}
         </h2>
         <p id={mainId}>
@@ -92,8 +108,8 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
         {hasDocker && (
           <p id={dockerId}>
             Docker items are removed with docker itself, one at a time: stopped containers first, then exactly the
-            images listed here, then the build cache. A removed container can't be restored; its volumes stay.
-            Docker Desktop's disk file shrinks only after it is compacted.
+            images listed here, then the build cache. A removed container can't be restored; its volumes stay. Docker
+            Desktop's disk file shrinks only after it is compacted.
             {recycle && " Docker items can't go to the Recycle Bin."}
           </p>
         )}
@@ -105,9 +121,10 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
             Android Studio's SDK Manager can install them again.
           </p>
         )}
-        <ul>
+        <ul className="confirm-kinds">
           {kinds.map((g) => (
             <li key={g.key}>
+              <span className="dot" style={{ background: `var(--kind-${g.candidates[0].kind})` }} />
               <span>{`${g.label}: ${g.candidates.length} · ${humanSize(g.total)}`}</span>
               {g.key === CACHE_KEY && (
                 <ul>
@@ -152,7 +169,11 @@ export function ConfirmDialog({ items, dryRun, recycle = false, onConfirm, onCan
           <button autoFocus onClick={onCancel}>
             Cancel
           </button>
-          <button className={dryRun ? "primary" : "danger"} disabled={n === 0} onClick={onConfirm}>
+          <button
+            className={dryRun || (recycle && !forGood) ? "primary" : "danger"}
+            disabled={n === 0}
+            onClick={onConfirm}
+          >
             {dryRun ? "Run dry run" : recycle ? "Move to Recycle Bin" : "Delete permanently"}
           </button>
         </div>
