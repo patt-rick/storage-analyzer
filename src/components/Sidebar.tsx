@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Icon, type IconName } from "./icons";
+import { Logo } from "./Logo";
 
 export type Page = "clean" | "explore" | "history" | "settings";
 
@@ -56,7 +57,7 @@ export function Sidebar({ page, onPage, hints }: { page: Page; onPage: (p: Page)
   return (
     <nav className="sidebar" aria-label="Sweep">
       <div className="wordmark">
-        <span className="wordmark-dot" />
+        <Logo size={34} />
         <span className="wordmark-text">sweep</span>
       </div>
       {MAIN.map(([id, label, icon]) => item(id, label, icon, hintFor(id)))}

@@ -14,8 +14,8 @@
 .main:focus { outline: none; }
 
 .sidebar { width: 196px; flex: none; background: var(--side); padding: 4px 10px 12px; display: flex; flex-direction: column; gap: 2px; }
-.wordmark { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 17px; letter-spacing: -0.2px; color: var(--mint); padding: 6px 10px 16px; }
-.wordmark-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mint); flex: none; }
+.wordmark { display: flex; align-items: center; gap: 6px; font-family: "Outfit", "Segoe UI", sans-serif; font-weight: 700; font-size: 21px; letter-spacing: -0.2px; color: var(--mint); padding: 4px 8px 14px; }
+.wordmark .logo { flex: none; }
 .nav-item {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-row);
   color: var(--muted); text-align: left;

@@ -1,3 +1,5 @@
+<p align="center"><img src="src-tauri/icons/sweep.svg" width="96" alt="Sweep"></p>
+
 # Sweep
 
 A Windows app that finds everything your dev projects can rebuild (`node_modules`,
@@ -218,3 +220,7 @@ Tests: `npm test` and `cd src-tauri && cargo test` (needs `git` on PATH).
 See `docs/superpowers/specs/` (the 1.0 redesign is
 `2026-11-26-sweep-redesign-and-1.0-design.md`) and the plans in
 `docs/superpowers/plans/`. Changes are listed in `CHANGELOG.md`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 — 2026-11-26
+
+- A new logo: an African broom, a bundle of mint strands tied near the base.
+  It is the app icon (installer, Start menu, taskbar, tray) and sits in the
+  sidebar and at the top of the README.
+- The name is set in Outfit (bundled with the app).
+- Sweep is released under the MIT licence.
+
 ## 1.0.0 — 2026-11-26
 
 The first release.
