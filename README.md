@@ -224,3 +224,6 @@ See `docs/superpowers/specs/` (the 1.0 redesign is
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The wordmark is set in [Outfit](https://github.com/Outfitio/Outfit-Fonts) (SIL Open Font License 1.1); see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
