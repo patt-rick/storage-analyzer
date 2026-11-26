@@ -47,9 +47,14 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update (latest.json + .sig); the app only installs updates signed with this key.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: "Sweep ${{ github.event.inputs.tag || github.ref_name }}"
-          releaseBody: "Download Sweep_*_x64-setup.exe (or the .msi) below and run it. The installer isn't code-signed: if SmartScreen stops it, choose More info, then Run anyway. WebView2 is installed with it if it's missing. What's new: see CHANGELOG.md."
+          releaseBody: "Download Sweep_*_x64-setup.exe below and run it. Sweep 1.1 and later update themselves. The installer isn't code-signed: if SmartScreen stops it, choose More info, then Run anyway. WebView2 is installed with it if it's missing. What's new: see CHANGELOG.md."
           releaseDraft: false
           prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true

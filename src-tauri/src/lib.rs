@@ -27,6 +27,7 @@ mod sweep;
 mod testutil;
 mod toast;
 mod tray;
+mod update;
 mod window;
 
 use std::sync::Arc;
@@ -50,7 +51,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(SharedScan::default())
+        .manage(update::Found::default())
         .manage(Arc::new(AppState::new({
             let store = Store::new(Store::default_dir());
             store.remove_stale_temp_files();
@@ -83,10 +86,13 @@ pub fn run() {
                     tray::show_total(&handle, s.last_total);
                 }
                 schedule::start(handle.clone());
+                update::start(handle.clone());
             });
             // A start at sign-in (`--background`) creates no window at all.
             let args = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
-            if !autostart::launched_in_background(args) {
+            // Just updated: the user pressed Install in the window, so it comes back.
+            let updated = app.state::<Arc<AppState>>().store().take_update_marker();
+            if updated || !autostart::launched_in_background(args) {
                 window::open(app.handle());
             }
             Ok(())
@@ -110,6 +116,9 @@ pub fn run() {
             clean_cmds::clean_cancel,
             clean_cmds::scan_status,
             clean_cmds::get_history,
+            update::update_status,
+            update::update_check,
+            update::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

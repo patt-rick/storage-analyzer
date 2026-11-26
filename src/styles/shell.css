@@ -36,3 +36,13 @@
   .nav-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .nav-item { justify-content: center; padding: 9px 0; }
 }
+
+.update-banner { margin: 6px 0; padding: 10px; border-radius: var(--r-row); background: var(--raised); border: 1px solid #1f4a39; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.update-text { color: var(--text); }
+.update-error { color: var(--amber); word-break: break-word; }
+button.small { padding: 4px 10px; font-size: 12px; align-self: flex-start; }
+@media (max-width: 900px) {
+  .update-banner { padding: 6px; align-items: center; }
+  .update-text, .update-error { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .update-banner button.small { padding: 4px 6px; font-size: 11px; }
+}

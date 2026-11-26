@@ -18,6 +18,9 @@ vi.mock("./api", () => ({
   },
 }));
 vi.mock("./components/Titlebar", () => ({ Titlebar: () => <div /> }));
+vi.mock("./update/useUpdater", () => ({
+  useUpdater: () => ({ current: "1.1.0", available: null, phase: { kind: "idle" }, check: () => {}, install: () => {} }),
+}));
 vi.mock("./clean/CleanView", () => ({
   CleanView: (p: { settingsRev: number; onStatus: (s: object) => void; onCleaned: () => void }) => {
     h.cleanProps = p;

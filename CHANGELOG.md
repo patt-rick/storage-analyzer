@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 — 2026-11-26
+
+- Sweep updates itself. It looks for a new version once a day (switch it off
+  in Settings, App) or when you press **Check for updates**. The sidebar shows
+  a new version with an **Install** button; nothing installs until you press
+  it, and never during a scan or clean. Updates are signed and checked.
+- Settings, App shows Sweep's version.
+- Only the setup `.exe` is published from now on (no `.msi`). If you installed
+  1.0.x from the `.msi`, uninstall it before installing 1.1.0.
+
 ## 1.0.1 — 2026-11-26
 
 - A new logo: an African broom, a bundle of mint strands tied near the base.

@@ -21,7 +21,18 @@ export interface SidebarHints {
   settings?: string;
 }
 
-export function Sidebar({ page, onPage, hints }: { page: Page; onPage: (p: Page) => void; hints: SidebarHints }) {
+export function Sidebar({
+  page,
+  onPage,
+  hints,
+  footer,
+}: {
+  page: Page;
+  onPage: (p: Page) => void;
+  hints: SidebarHints;
+  /** Shown above Settings (the update banner). */
+  footer?: React.ReactNode;
+}) {
   const idBase = useId();
   const item = (id: Page, label: string, icon: IconName, hint?: React.ReactNode) => (
     <button
@@ -62,6 +73,7 @@ export function Sidebar({ page, onPage, hints }: { page: Page; onPage: (p: Page)
       </div>
       {MAIN.map(([id, label, icon]) => item(id, label, icon, hintFor(id)))}
       <div className="nav-spacer" />
+      {footer}
       {item("settings", "Settings", "gear", hintFor("settings"))}
     </nav>
   );

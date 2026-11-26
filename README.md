@@ -12,11 +12,25 @@ Docker and the Android SDK can give back.
 
 ## Install
 
-Download `Sweep_1.0.0_x64-setup.exe` (or the `.msi`) from the
+Download `Sweep_<version>_x64-setup.exe` from the
 [latest release](https://github.com/patt-rick/storage-analyzer/releases/latest)
 and run it. The installer isn't code-signed, so Windows SmartScreen may say it
 "protected your PC": choose **More info**, then **Run anyway**. Sweep needs
 Windows 10 or 11 (WebView2 is installed with it if it's missing).
+
+If you installed 1.0.x from the `.msi`, uninstall it first (Settings, Apps):
+from 1.1 on Sweep ships only the setup `.exe`, and the two would otherwise
+sit side by side.
+
+## Updates
+
+From 1.1, Sweep updates itself (1.0.x installs 1.1 by hand once). It looks for a new version on GitHub once a day (turn this off in
+Settings, App) and you can check any time with **Check for updates** there.
+When one is found, the sidebar says so, and a notification does once if the
+window is closed. Nothing installs until you press **Install**, and never
+while a scan or clean is running: Sweep closes, installs the update with a
+progress bar and opens again. Updates are signed: Sweep only installs ones
+signed with the project's key.
 
 ## Pages
 
@@ -211,7 +225,12 @@ Needs Node 20.19+ or 22.12+, Rust (stable) and the Tauri prerequisites for Windo
 
     npm install
     npm run tauri dev      # run it
-    npm run tauri build    # installers in src-tauri/target/release/bundle/
+    npm run tauri build    # installer in src-tauri/target/release/bundle/nsis/
+
+`tauri build` also signs the update files, so it needs the signing key:
+set `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), or
+build without them by setting `"createUpdaterArtifacts": false` in
+`src-tauri/tauri.conf.json` for a local build. `tauri dev` needs neither.
 
 Tests: `npm test` and `cd src-tauri && cargo test` (needs `git` on PATH).
 

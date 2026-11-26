@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Settings } from "../api";
 import { Icon } from "../components/icons";
 import { Switch } from "../components/Switch";
+import { UpdateCheck } from "../update/UpdateCheck";
+import type { Updater } from "../update/useUpdater";
 
 /** The backend saved the settings but couldn't change the Run value. */
 const SAVED_BUT = "Settings saved, but";
@@ -63,6 +65,7 @@ export function SettingsPage({
   busy,
   onSaved,
   onDirty,
+  updater,
 }: {
   active: boolean;
   busy: boolean;
@@ -70,6 +73,8 @@ export function SettingsPage({
   onSaved: (s: Settings, warning?: string) => void;
   /** Unsaved edits exist (the rest of the app says so: they don't apply yet). */
   onDirty?: (dirty: boolean) => void;
+  /** Version and "Check for updates" (App section). */
+  updater?: Updater;
 }) {
   const [form, setForm] = useState<Form | null>(null);
   const [saved, setSaved] = useState<Settings | null>(null);
@@ -276,6 +281,13 @@ export function SettingsPage({
         />
 
         <h2 className="sec">App</h2>
+        {updater && <UpdateCheck updater={updater} />}
+        <Switch
+          checked={s.autoUpdate}
+          onChange={(on) => setS({ ...s, autoUpdate: on })}
+          label="Check for updates automatically"
+          hint="Once a day. Nothing installs until you press Install."
+        />
         <Switch
           checked={s.autostart}
           onChange={(on) => setS({ ...s, autostart: on })}

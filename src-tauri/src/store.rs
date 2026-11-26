@@ -28,6 +28,9 @@ pub struct Settings {
     /// Move what Sweep deletes itself to the Recycle Bin instead of deleting
     /// it permanently (spec: delete mode; permanent by default).
     pub recycle: bool,
+    /// Look for a new version of Sweep once a day (installing always waits
+    /// for the user).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -41,6 +44,7 @@ impl Default for Settings {
             autostart: true,
             reminder_gb: 20,
             recycle: false,
+            auto_update: true,
         }
     }
 }
@@ -165,6 +169,19 @@ impl Store {
 
     pub fn save_schedule(&self, s: &crate::reminder::ScheduleState) -> io::Result<()> {
         save_json(&self.file("schedule.json"), s)
+    }
+
+    /// Marks that an update is being installed: the next start opens the
+    /// window even if it was a sign-in start (the installer restarts Sweep
+    /// with the arguments it had, and the user was looking at it).
+    pub fn set_update_marker(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.file("update-pending"), b"")
+    }
+
+    /// Removes the marker; `true` if it was there.
+    pub fn take_update_marker(&self) -> bool {
+        fs::remove_file(self.file("update-pending")).is_ok()
     }
 
     /// Reads `history.jsonl`. Missing -> empty. A last line without its
@@ -352,6 +369,16 @@ mod tests {
     }
 
     #[test]
+    fn the_update_marker_is_taken_once() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(t.path().join("Sweep"));
+        assert!(!s.take_update_marker());
+        s.set_update_marker().unwrap();
+        assert!(s.take_update_marker());
+        assert!(!s.take_update_marker(), "the next start is an ordinary one");
+    }
+
+    #[test]
     fn history_reads_newest_first_with_totals() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(t.path().to_path_buf());
@@ -525,6 +552,7 @@ mod tests {
             autostart: false,
             reminder_gb: 5,
             recycle: true,
+            auto_update: false,
         }
         .cleaned()
         .unwrap();

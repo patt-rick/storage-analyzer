@@ -55,6 +55,7 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   autostart: true,
   reminderGb: 20,
   recycle: false,
+  autoUpdate: true,
   ...over,
 });
 

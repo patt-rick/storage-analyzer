@@ -7,6 +7,8 @@ import { ExploreView } from "./explore/ExploreView";
 import { HistoryPage } from "./history/HistoryPage";
 import { SettingsPage } from "./settings/SettingsPage";
 import { humanSize } from "./format";
+import { UpdateBanner } from "./update/UpdateBanner";
+import { useUpdater } from "./update/useUpdater";
 
 /**
  * The shell: a sidebar and four pages. Every page stays mounted, so switching
@@ -21,6 +23,7 @@ export function App() {
   const [exploreBusy, setExploreBusy] = useState(false);
   const [freed, setFreed] = useState(0);
   const [settingsDirty, setSettingsDirty] = useState(false);
+  const updater = useUpdater();
 
   // "Rescan now" from the tray runs on the Clean page: show it.
   useEffect(() => {
@@ -44,6 +47,7 @@ export function App() {
         <Sidebar
           page={page}
           onPage={setPage}
+          footer={<UpdateBanner updater={updater} busy={clean.busy} />}
           hints={{
             clean: clean.reclaimable > 0 ? humanSize(clean.reclaimable) : undefined,
             exploreBusy,
@@ -72,6 +76,7 @@ export function App() {
               busy={clean.busy}
               onSaved={onSaved}
               onDirty={setSettingsDirty}
+              updater={updater}
             />,
           )}
         </div>

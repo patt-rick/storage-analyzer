@@ -169,7 +169,7 @@ export function useScan() {
       }
       const stale = !r || !r.finishedAt || Date.now() / 1000 - r.finishedAt > STALE_SECS;
       // Mid-clean a scan would be refused; the clean's end reloads the results.
-      if (stale && status?.busy !== "cleaning") await start().catch((err) => !disposed && setError(String(err)));
+      if (stale && status?.busy !== "cleaning" && status?.busy !== "updating") await start().catch((err) => !disposed && setError(String(err)));
     })();
     return () => {
       disposed = true;

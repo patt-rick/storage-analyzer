@@ -25,6 +25,9 @@ enum Busy {
     Idle,
     Scanning,
     Cleaning,
+    /// An update is downloading and installing (the installer ends the
+    /// process): no scan or clean may start, so none is cut off half-way.
+    Updating,
 }
 
 pub struct AppState {
@@ -136,6 +139,26 @@ impl AppState {
         self.cancel.lock().unwrap_or_else(|e| e.into_inner()).store(true, Ordering::Relaxed);
     }
 
+    /// Start installing an update: only when nothing runs (and not quitting).
+    /// Until `end_update`, every scan and clean is refused.
+    pub fn claim_update(&self) -> Result<(), String> {
+        self.claim(Busy::Updating)
+            .map(drop)
+            .map_err(|e| if e.starts_with("Sweep is busy") { "Install the update once the current scan or clean has finished".into() } else { e })
+    }
+
+    /// The update didn't install (failed, or this platform returned): back to idle.
+    pub fn end_update(&self) {
+        let mut b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if *b == Busy::Updating {
+            *b = Busy::Idle;
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Nothing running and not quitting: a daily scan may start.
     pub fn is_idle(&self) -> bool {
         let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
@@ -206,6 +229,7 @@ impl AppState {
             Busy::Idle => "idle",
             Busy::Scanning => "scanning",
             Busy::Cleaning => "cleaning",
+            Busy::Updating => "updating",
         };
         Status { busy, scan_id, clean_done, clean_total }
     }
@@ -1046,6 +1070,28 @@ mod tests {
         assert!(!st.is_idle());
         *st.busy.lock().unwrap() = Busy::Idle;
         st.claim_clean().unwrap();
+        assert!(!st.is_idle());
+    }
+
+    #[test]
+    fn an_update_installs_only_when_idle_and_blocks_scans_and_cleans_meanwhile() {
+        let (_t, root) = tmp();
+        let (_s, st) = state_with(scan(vec![root.clone()]));
+        st.claim_clean().unwrap();
+        let refused = st.claim_update().unwrap_err();
+        assert!(refused.contains("once the current scan or clean has finished"), "{refused}");
+        *st.busy.lock().unwrap() = Busy::Idle;
+
+        st.claim_update().unwrap();
+        assert!(!st.is_idle(), "the daily scan waits");
+        assert!(st.claim_scan("x").is_err());
+        assert!(st.claim_clean().is_err());
+        assert_eq!(st.status().busy, "updating");
+
+        st.end_update();
+        assert!(st.is_idle());
+        st.claim_scan("y").unwrap();
+        st.end_update(); // only ends an update, never a scan
         assert!(!st.is_idle());
     }
 

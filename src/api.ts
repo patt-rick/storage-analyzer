@@ -58,6 +58,22 @@ export interface Settings {
   reminderGb: number;
   /** Move what Sweep deletes itself to the Recycle Bin instead. */
   recycle: boolean;
+  /** Look for a new version once a day (installing always waits for the user). */
+  autoUpdate: boolean;
+}
+
+/** A newer Sweep on GitHub. */
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
+}
+export interface UpdateStatus {
+  current: string;
+  available: UpdateInfo | null;
+}
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
 }
 
 export type CleanOutcome =
@@ -123,7 +139,7 @@ export interface ScanDone {
 
 /** What the backend is doing now (a reloaded page re-attaches to it). */
 export interface Status {
-  busy: "idle" | "scanning" | "cleaning";
+  busy: "idle" | "scanning" | "cleaning" | "updating";
   /** The running scan's id, while scanning. */
   scanId: string | null;
   cleanDone: number;
@@ -140,6 +156,11 @@ export const api = {
   /** Start no further item of the running clean. */
   cleanCancel: () => invoke<void>("clean_cancel"),
   getHistory: () => invoke<HistoryPage>("get_history"),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  /** The newer version, `null` when up to date; rejects with why a check failed. */
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  /** Downloads and runs the installer, which ends Sweep and starts the new version. */
+  updateInstall: () => invoke<void>("update_install"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   reveal: (path: string) => invoke<void>("open_in_explorer", { path }),
@@ -147,7 +168,7 @@ export const api = {
 };
 
 const on =
-  <T,>(name: string) =>
+  <T>(name: string) =>
   (cb: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(name, (e) => cb(e.payload));
 
@@ -160,4 +181,7 @@ export const events = {
   onCleanDone: on<null>("clean-done"),
   /** "Rescan now" was chosen in the tray while this window is open. */
   onRescanRequested: on<null>("rescan-requested"),
+  /** `null`: no update (any earlier one was pulled). */
+  onUpdateAvailable: on<UpdateInfo | null>("update-available"),
+  onUpdateProgress: on<UpdateProgress>("update-progress"),
 };
