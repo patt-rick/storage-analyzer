@@ -90,3 +90,28 @@ test("a read error offers Retry", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
+
+test("a clean that removed nothing doesn't say 'deleted'", async () => {
+  h.api.getHistory.mockResolvedValue(
+    log([{ at: now, path: "C:\\a\\target", outcome: { status: "failed", reason: "in use" }, dryRun: false, run: "r" }]),
+  );
+  render(<HistoryPage active rev={0} />);
+  const row = await screen.findByRole("button", { name: /1 item/ });
+  expect(row.textContent).toContain("nothing removed");
+  expect(row.textContent).not.toContain("deleted");
+});
+
+test("when older lines were left out, the cut-short oldest clean isn't listed and the page says so", async () => {
+  h.api.getHistory.mockResolvedValue(
+    log(
+      [
+        { at: now, path: "C:\\new", outcome: { status: "freed", bytes: 1 }, dryRun: false, run: "new" },
+        { at: now - 900, path: "C:\\old", outcome: { status: "freed", bytes: 1 }, dryRun: false, run: "old" },
+      ],
+      { truncated: true },
+    ),
+  );
+  render(<HistoryPage active rev={0} />);
+  expect(await screen.findByText(/Older cleans aren't listed/)).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: /item/ })).toHaveLength(1);
+});

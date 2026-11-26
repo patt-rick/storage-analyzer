@@ -85,3 +85,11 @@ test("Settings waits while Clean is busy; a save reloads Clean; a clean refreshe
   act(() => (h.clean!.onCleaned as unknown as () => void)());
   expect(h.historyProps!.rev).toBe(before + 1);
 });
+
+test("sidebar hints are read as the nav item's description", () => {
+  render(<App />);
+  act(() => (h.clean!.onStatus as unknown as (s: object) => void)({ reclaimable: 2048, busy: false }));
+  const clean = nav().getByRole("button", { name: "Clean" });
+  const desc = document.getElementById(clean.getAttribute("aria-describedby")!);
+  expect(desc?.textContent).toBe(humanSize(2048));
+});

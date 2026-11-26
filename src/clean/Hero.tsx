@@ -12,6 +12,8 @@ export function Hero(props: {
   noun: string;
   /** Dry run / Recycle Bin mode, said under the figure. */
   mode: string | null;
+  /** Settings has unsaved edits (e.g. Dry run turned on but not saved). */
+  unsaved?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -25,6 +27,7 @@ export function Hero(props: {
           <span data-testid="selected">{humanSize(props.selected)}</span> ticked · {props.ticked} of {props.count}{" "}
           {props.noun}
           {props.mode && <span className="hero-mode"> · {props.mode}</span>}
+          {props.unsaved && <span className="hero-mode"> · Settings has unsaved changes: they don't apply yet</span>}
         </div>
       </div>
       <div className="hero-actions">{props.children}</div>

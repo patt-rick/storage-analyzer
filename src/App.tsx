@@ -20,6 +20,7 @@ export function App() {
   const [cleanRev, setCleanRev] = useState(0);
   const [exploreBusy, setExploreBusy] = useState(false);
   const [freed, setFreed] = useState(0);
+  const [settingsDirty, setSettingsDirty] = useState(false);
 
   // "Rescan now" from the tray runs on the Clean page: show it.
   useEffect(() => {
@@ -47,16 +48,31 @@ export function App() {
             clean: clean.reclaimable > 0 ? humanSize(clean.reclaimable) : undefined,
             exploreBusy,
             history: freed > 0 ? `${humanSize(freed)} freed` : undefined,
+            settings: settingsDirty ? "Unsaved" : undefined,
           }}
         />
         <div className="pages">
-          {panel("clean", "Clean", <CleanView settingsRev={settingsRev} onStatus={setClean} onCleaned={onCleaned} />)}
+          {panel(
+            "clean",
+            "Clean",
+            <CleanView
+              settingsRev={settingsRev}
+              settingsDirty={settingsDirty}
+              onStatus={setClean}
+              onCleaned={onCleaned}
+            />,
+          )}
           {panel("explore", "Explore", <ExploreView onScanning={setExploreBusy} />)}
           {panel("history", "History", <HistoryPage active={page === "history"} rev={cleanRev} onFreed={setFreed} />)}
           {panel(
             "settings",
             "Settings",
-            <SettingsPage active={page === "settings"} busy={clean.busy} onSaved={onSaved} />,
+            <SettingsPage
+              active={page === "settings"}
+              busy={clean.busy}
+              onSaved={onSaved}
+              onDirty={setSettingsDirty}
+            />,
           )}
         </div>
       </div>

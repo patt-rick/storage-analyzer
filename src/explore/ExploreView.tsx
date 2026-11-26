@@ -83,7 +83,11 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
       (ds) => {
         setDrives(ds);
         // Preselect the first drive, so Scan works out of the box.
-        setTarget((t) => t ?? (ds[0] ? { path: ds[0].name, title: ds[0].name, sub: driveSub(ds[0]), driveTotal: ds[0].total } : null));
+        setTarget(
+          (t) =>
+            t ??
+            (ds[0] ? { path: ds[0].name, title: ds[0].name, sub: driveSub(ds[0]), driveTotal: ds[0].total } : null),
+        );
       },
       (e) => setError(String(e)),
     );
@@ -213,7 +217,8 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
             onClick={() => void pickFolder().catch((e) => setError(String(e)))}
           >
             <span className="drive-name">
-              <Icon name="folder" size={14} /> {target && target.driveTotal === null ? target.title : "Choose a folder…"}
+              <Icon name="folder" size={14} />{" "}
+              {target && target.driveTotal === null ? target.title : "Choose a folder…"}
             </span>
           </button>
         </nav>
@@ -284,8 +289,8 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
             onChange={(e) => updatePrefs({ ...prefs, custom: e.target.value })}
           />
           <div className="exclude-hint">
-            Matches names anywhere. <code>*</code> and <code>?</code> wildcards. A whole drive takes a while and
-            needs memory for every file it holds.
+            Matches names anywhere. <code>*</code> and <code>?</code> wildcards. A whole drive takes a while and needs
+            memory for every file it holds.
           </div>
         </details>
       </aside>
@@ -303,10 +308,10 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
             ))}
         </nav>
 
-        <div className="tree-panel" role="list" aria-label="Folder contents">
-          {!summary && !scanning && (
-            <div className="explore-empty">Pick a drive or folder and press Scan to see what takes the space.</div>
-          )}
+        {!summary && !scanning && (
+          <div className="explore-empty">Pick a drive or folder and press Scan to see what takes the space.</div>
+        )}
+        <div className="tree-panel" role="list" aria-label="Folder contents" hidden={!summary && !scanning}>
           {children && children.length === 0 && (
             <div className="row">
               <div className="name">(empty folder)</div>
@@ -341,63 +346,73 @@ export function ExploreView({ onScanning }: { onScanning?: (busy: boolean) => vo
         </div>
 
         <div className="explore-bottom" hidden={!summary}>
-        <Treemap items={tiles} onOpen={(p) => void navigate(p)} onReveal={reveal} />
+          <Treemap items={tiles} onOpen={(p) => void navigate(p)} onReveal={reveal} />
 
-        <section className="extras">
-          <div className="tabs" role="tablist">
-            <button role="tab" aria-selected={tab === "largest"} className={tab === "largest" ? "active" : ""} onClick={() => setTab("largest")}>
-              Largest files
-            </button>
-            <button role="tab" aria-selected={tab === "bytype"} className={tab === "bytype" ? "active" : ""} onClick={() => setTab("bytype")}>
-              By type
-            </button>
-          </div>
-          {tab === "largest" && largest && (
-            <div className="tabpane" role="tabpanel" aria-label="Largest files">
-              {largest.length === 0 ? (
-                <div className="row">
-                  <div className="name">No files</div>
-                </div>
-              ) : (
-                largest.map((f) => (
-                  <div
-                    key={f.path}
-                    className="row clickable"
-                    title={f.path}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      reveal(f.path);
-                    }}
-                  >
-                    <div className="name">
-                      <Icon name="file" size={14} /> {f.name}
-                    </div>
-                    <div className="size">{humanSize(f.size)}</div>
-                  </div>
-                ))
-              )}
+          <section className="extras">
+            <div className="tabs" role="tablist">
+              <button
+                role="tab"
+                aria-selected={tab === "largest"}
+                className={tab === "largest" ? "active" : ""}
+                onClick={() => setTab("largest")}
+              >
+                Largest files
+              </button>
+              <button
+                role="tab"
+                aria-selected={tab === "bytype"}
+                className={tab === "bytype" ? "active" : ""}
+                onClick={() => setTab("bytype")}
+              >
+                By type
+              </button>
             </div>
-          )}
-          {tab === "bytype" && byType && (
-            <div className="tabpane" role="tabpanel" aria-label="By type">
-              {typeTotal === 0 ? (
-                <div className="row">
-                  <div className="name">No files</div>
-                </div>
-              ) : (
-                byType.map((c) => (
-                  <div key={c.category} className="row">
-                    <div className="fill" style={{ width: `${percent(c.bytes, typeTotal)}%` }} />
-                    <div className="name">
-                      {c.category} · {c.count.toLocaleString()} files
-                    </div>
-                    <div className="size">{humanSize(c.bytes)}</div>
+            {tab === "largest" && largest && (
+              <div className="tabpane" role="tabpanel" aria-label="Largest files">
+                {largest.length === 0 ? (
+                  <div className="row">
+                    <div className="name">No files</div>
                   </div>
-                ))
-              )}
-            </div>
-          )}
-        </section>
+                ) : (
+                  largest.map((f) => (
+                    <div
+                      key={f.path}
+                      className="row clickable"
+                      title={f.path}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        reveal(f.path);
+                      }}
+                    >
+                      <div className="name">
+                        <Icon name="file" size={14} /> {f.name}
+                      </div>
+                      <div className="size">{humanSize(f.size)}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+            {tab === "bytype" && byType && (
+              <div className="tabpane" role="tabpanel" aria-label="By type">
+                {typeTotal === 0 ? (
+                  <div className="row">
+                    <div className="name">No files</div>
+                  </div>
+                ) : (
+                  byType.map((c) => (
+                    <div key={c.category} className="row">
+                      <div className="fill" style={{ width: `${percent(c.bytes, typeTotal)}%` }} />
+                      <div className="name">
+                        {c.category} · {c.count.toLocaleString()} files
+                      </div>
+                      <div className="size">{humanSize(c.bytes)}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </section>
         </div>
       </section>
     </div>

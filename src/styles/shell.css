@@ -25,10 +25,14 @@
 .nav-hint { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
 .nav-item[aria-current="page"] .nav-hint { color: #9fdcc2; }
 .nav-spacer { flex: 1; }
+.nav-hint .unsaved { color: var(--amber); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (max-width: 900px) {
   .sidebar { width: 56px; padding: 4px 6px 12px; align-items: center; }
   .wordmark { padding: 8px 0 16px; }
-  .wordmark-text, .nav-label, .nav-hint { display: none; }
+  .wordmark-text, .nav-label { display: none; }
+  .nav-item { position: relative; }
+  .nav-hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .nav-item { justify-content: center; padding: 9px 0; }
 }

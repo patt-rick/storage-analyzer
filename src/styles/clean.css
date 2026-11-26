@@ -1,5 +1,5 @@
 /* Clean page: flat, on the page background. */
-.clean { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.clean-page { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 
 .hero { display: flex; align-items: flex-end; gap: 16px; padding: 20px 24px 14px; }
 .hero-figure { flex: 1; min-width: 0; }
@@ -31,7 +31,7 @@ button.big { padding: 9px 16px; }
 .status-line.warn { color: var(--amber); }
 .status-line.error { color: var(--danger); }
 .status-line span + span { color: var(--muted); }
-.clean > .empty { flex: 1; padding: 28px 24px; color: var(--muted); }
+.clean-page > .empty { flex: 1; padding: 28px 24px; color: var(--muted); }
 
 .list { flex: 1; overflow: auto; padding: 0 12px; }
 .group-row, .item-row { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 12px; }

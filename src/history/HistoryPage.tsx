@@ -14,6 +14,7 @@ const clock = (at: number) =>
 
 function mode(r: Run): string {
   if (r.dryRun) return "dry run";
+  if (r.freed + r.binned === 0 && r.partial === 0) return "nothing removed";
   const binned = r.items.some((e) => e.outcome.status === "recycled" || e.outcome.status === "partlyRecycled");
   const deleted = r.items.some((e) => e.outcome.status === "freed" || e.outcome.status === "partial");
   return binned && deleted ? "deleted and Recycle Bin" : binned ? "Recycle Bin" : "deleted";
@@ -80,7 +81,11 @@ export function HistoryPage({
     shownBefore.current = active;
   }, [active, load]);
 
-  const runs = useMemo(() => groupRuns(log?.entries ?? []), [log]);
+  // When older lines were left out, the oldest clean listed may be cut short: it isn't listed.
+  const runs = useMemo(() => {
+    const all = groupRuns(log?.entries ?? []);
+    return log?.truncated ? all.slice(0, -1) : all;
+  }, [log]);
   const t = useMemo(() => historyTotals(runs), [runs]);
   const now = Math.floor(Date.now() / 1000);
 
@@ -102,7 +107,7 @@ export function HistoryPage({
           <div className="muted small">
             {t.cleans === 0
               ? "No cleans yet"
-              : `${t.cleans} ${t.cleans === 1 ? "clean" : "cleans"}${log?.truncated ? " shown" : ""}`}
+              : `${t.cleans}${log?.truncated ? "+" : ""} ${t.cleans === 1 ? "clean" : "cleans"}`}
           </div>
         </div>
         <div className="stat">
@@ -134,6 +139,9 @@ export function HistoryPage({
       )}
 
       <h2 className="sec">Cleans</h2>
+      {log?.truncated && (
+        <p className="muted small truncated">Older cleans aren't listed. The totals above include them.</p>
+      )}
       {log && runs.length === 0 && <p className="empty">No cleans yet. What Sweep removes shows up here.</p>}
       <ul className="runs">
         {runs.map((r) => {

@@ -43,6 +43,7 @@
 .breadcrumb span:last-child .crumb { color: var(--text); }
 .breadcrumb:empty { border: 0; padding: 0; }
 .tree-panel { overflow: auto; min-height: 0; }
+.tree-panel[hidden] { display: none; }
 .explore-empty { color: var(--muted); padding: 24px 4px; }
 .row { display: grid; grid-template-columns: 1fr 110px; align-items: center; padding: 8px 10px; position: relative; border-bottom: 1px solid var(--line); }
 .row.clickable { cursor: pointer; }

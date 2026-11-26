@@ -90,11 +90,14 @@ export interface CleanStatus {
 
 export function CleanView({
   settingsRev = 0,
+  settingsDirty = false,
   onStatus,
   onCleaned,
 }: {
   /** Bumped when Settings saved: re-read them and reload the results. */
   settingsRev?: number;
+  /** Settings has unsaved edits: they don't apply here until saved. */
+  settingsDirty?: boolean;
   onStatus?: (s: CleanStatus) => void;
   /** A clean ended (even one that failed part way: items may be gone). */
   onCleaned?: () => void;
@@ -174,10 +177,7 @@ export function CleanView({
   }
   const t = useMemo(() => totals(cands, scan.selection), [cands, scan.selection]);
   // The backend refuses the whole clean if any id is ineligible.
-  const selected = useMemo(
-    () => cands.filter((c) => c.eligible && scan.selection.has(c.id)),
-    [cands, scan.selection],
-  );
+  const selected = useMemo(() => cands.filter((c) => c.eligible && scan.selection.has(c.id)), [cands, scan.selection]);
   const closeMenu = useCallback(() => setMenu(null), []);
   // A second confirm while a clean runs is ignored.
   const reclaiming = useRef(false);
@@ -323,8 +323,7 @@ export function CleanView({
     const off = events.onRescanRequested(() => rescanFromTray.current());
     return () => void off.then((f) => f());
   }, []);
-  const problems =
-    summary?.results.filter((r) => !["freed", "dryRun", "recycled"].includes(r.outcome.status)) ?? [];
+  const problems = summary?.results.filter((r) => !["freed", "dryRun", "recycled"].includes(r.outcome.status)) ?? [];
   const dryRunNotes = summary?.results.filter((r) => r.outcome.status === "dryRun" && r.outcome.note) ?? [];
   const itemLabel = (id: string) => {
     const item = summary?.items.find((c) => c.id === id);
@@ -339,7 +338,7 @@ export function CleanView({
       : null;
 
   return (
-    <div className="clean">
+    <div className="clean-page">
       <Hero
         reclaimable={t.reclaimable}
         selected={t.selected}
@@ -347,6 +346,7 @@ export function CleanView({
         count={t.count}
         noun={noun(cands, t.count)}
         mode={mode}
+        unsaved={settingsDirty}
       >
         {scan.scanning ? (
           <button onClick={() => void scan.cancel()}>Cancel scan</button>

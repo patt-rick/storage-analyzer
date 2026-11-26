@@ -21,6 +21,8 @@ interface Form {
   names: string;
   paths: string;
   remind: string;
+  /** Typed as text, like `remind`: clearing it to type a new number works. */
+  age: string;
 }
 
 const formOf = (s: Settings): Form => ({
@@ -28,6 +30,7 @@ const formOf = (s: Settings): Form => ({
   names: s.nameExclusions.join("\n"),
   paths: s.pathExclusions.join("\n"),
   remind: String(s.reminderGb),
+  age: String(s.ageDays),
 });
 
 /** The settings a form would save. */
@@ -37,6 +40,7 @@ function settingsOf(f: Form): Settings {
     nameExclusions: lines(f.names),
     pathExclusions: lines(f.paths),
     reminderGb: Math.min(MAX_REMIND_GB, Math.max(1, Math.floor(Number(f.remind)) || 1)),
+    ageDays: Math.max(1, Math.floor(Number(f.age)) || 1),
   };
 }
 
@@ -58,11 +62,14 @@ export function SettingsPage({
   active,
   busy,
   onSaved,
+  onDirty,
 }: {
   active: boolean;
   busy: boolean;
   /** `warning`: saved, but something that goes with the save failed. */
   onSaved: (s: Settings, warning?: string) => void;
+  /** Unsaved edits exist (the rest of the app says so: they don't apply yet). */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const [form, setForm] = useState<Form | null>(null);
   const [saved, setSaved] = useState<Settings | null>(null);
@@ -73,21 +80,29 @@ export function SettingsPage({
 
   // The form only appears once the real settings loaded: editing defaults
   // instead could overwrite the user's exclusions on Save.
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const loadId = useRef(0);
   const load = useCallback(() => {
+    const id = ++loadId.current;
     setError(null);
     void api.getSettings().then(
       (v) => {
+        // A newer read won, or edits began while this one was on its way: keep them.
+        if (id !== loadId.current || dirtyRef.current) return;
         setSaved(v);
         setForm(formOf(v));
       },
-      (e) => setError(String(e)),
+      (e) => id === loadId.current && setError(String(e)),
     );
   }, []);
 
+  const dirtyCb = useRef(onDirty);
+  dirtyCb.current = onDirty;
+  useEffect(() => dirtyCb.current?.(dirty), [dirty]);
+
   // Read when shown, unless there are unsaved edits (they stay; Save merges
   // anything added elsewhere meanwhile, e.g. "Never sweep this").
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
   useEffect(() => {
     if (active && !dirtyRef.current) load();
   }, [active, load]);
@@ -121,6 +136,13 @@ export function SettingsPage({
     setSaving(true);
     setError(null);
     setNotice(null);
+    // Edits typed while saving stay on the form (still unsaved).
+    const sent = form;
+    const settle = (next: Settings) => {
+      setSaved(next);
+      setForm((f) => (f === sent ? formOf(next) : f));
+      setSaving(false);
+    };
     let next = settingsOf(form);
     try {
       // Exclusions added elsewhere since this page read them are kept.
@@ -140,15 +162,11 @@ export function SettingsPage({
       }
       // Saved: what failed goes with it is said, the page uses the new settings.
       setNotice(msg);
-      setSaved(next);
-      setForm(formOf(next));
-      setSaving(false);
+      settle(next);
       onSaved(next, msg);
       return;
     }
-    setSaved(next);
-    setForm(formOf(next));
-    setSaving(false);
+    settle(next);
     onSaved(next);
   }
 
@@ -199,32 +217,49 @@ export function SettingsPage({
 
         <h2 className="sec">Rules</h2>
         <div className="set-row">
-          <label className="set-text" htmlFor="age">
-            Pre-tick projects untouched for (days)
-            <div className="muted small">Older project folders start ticked</div>
-          </label>
+          <div className="set-text">
+            <label htmlFor="age">Pre-tick projects untouched for (days)</label>
+            <div id="age-hint" className="muted small">
+              Older project folders start ticked
+            </div>
+          </div>
           <input
             id="age"
+            aria-describedby="age-hint"
             className="num"
             type="number"
             min={1}
-            value={s.ageDays}
-            onChange={(e) => setS({ ...s, ageDays: Math.max(1, Number(e.target.value) || 1) })}
+            value={form.age}
+            onChange={(e) => setForm({ ...form, age: e.target.value })}
           />
         </div>
         <div className="set-row top">
-          <label className="set-text" htmlFor="names">
-            Never sweep folders named
-            <div className="muted small">One per line, * and ? allowed</div>
-          </label>
-          <textarea id="names" value={form.names} onChange={(e) => setForm({ ...form, names: e.target.value })} />
+          <div className="set-text">
+            <label htmlFor="names">Never sweep folders named</label>
+            <div id="names-hint" className="muted small">
+              One per line, * and ? allowed
+            </div>
+          </div>
+          <textarea
+            id="names"
+            aria-describedby="names-hint"
+            value={form.names}
+            onChange={(e) => setForm({ ...form, names: e.target.value })}
+          />
         </div>
         <div className="set-row top">
-          <label className="set-text" htmlFor="paths">
-            Never sweep anything under these paths
-            <div className="muted small">One per line</div>
-          </label>
-          <textarea id="paths" value={form.paths} onChange={(e) => setForm({ ...form, paths: e.target.value })} />
+          <div className="set-text">
+            <label htmlFor="paths">Never sweep anything under these paths</label>
+            <div id="paths-hint" className="muted small">
+              One per line
+            </div>
+          </div>
+          <textarea
+            id="paths"
+            aria-describedby="paths-hint"
+            value={form.paths}
+            onChange={(e) => setForm({ ...form, paths: e.target.value })}
+          />
         </div>
 
         <h2 className="sec">Cleaning</h2>

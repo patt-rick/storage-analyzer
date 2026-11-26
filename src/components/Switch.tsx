@@ -8,11 +8,14 @@ export function Switch(props: {
   hint?: ReactNode;
 }) {
   const labelId = useId();
+  const buttonId = useId();
   const hintId = useId();
   return (
     <div className="set-row">
       <div className="set-text">
-        <div id={labelId}>{props.label}</div>
+        <label id={labelId} htmlFor={buttonId}>
+          {props.label}
+        </label>
         {props.hint && (
           <div id={hintId} className="muted small">
             {props.hint}
@@ -21,6 +24,7 @@ export function Switch(props: {
       </div>
       <button
         type="button"
+        id={buttonId}
         role="switch"
         className="switch"
         aria-checked={props.checked}

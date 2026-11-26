@@ -180,3 +180,47 @@ test("shown again: re-read unless there are unsaved edits", async () => {
   expect(h.api.getSettings).toHaveBeenCalledTimes(1);
   expect(sw(/^Dry run/).getAttribute("aria-checked")).toBe("true");
 });
+
+test("the age field can be cleared to type a new number", async () => {
+  h.api.getSettings.mockResolvedValue(settings({ ageDays: 30 }));
+  const { onSaved } = page();
+  const age = (await screen.findByLabelText(/Pre-tick projects untouched/)) as HTMLInputElement;
+  fireEvent.change(age, { target: { value: "" } });
+  expect(age.value).toBe("");
+  fireEvent.change(age, { target: { value: "45" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(h.api.setSettings).toHaveBeenCalledWith(expect.objectContaining({ ageDays: 45 }));
+});
+
+test("a read that lands after editing began doesn't wipe the edits", async () => {
+  h.api.getSettings.mockResolvedValueOnce(settings());
+  const { rerender } = page({ active: true });
+  await waitFor(() => sw(/^Dry run/));
+  let late!: (s: Settings) => void;
+  h.api.getSettings.mockReturnValueOnce(new Promise((r) => (late = r)));
+  rerender(<SettingsPage active={false} busy={false} onSaved={vi.fn()} />);
+  rerender(<SettingsPage active busy={false} onSaved={vi.fn()} />);
+  fireEvent.click(sw(/^Dry run/));
+  late(settings({ recycle: true }));
+  await waitFor(() => expect(sw(/^Dry run/).getAttribute("aria-checked")).toBe("true"));
+  expect(sw(/Move to the Recycle Bin/).getAttribute("aria-checked")).toBe("false");
+});
+
+test("unsaved edits are reported, and cleared by Discard", async () => {
+  h.api.getSettings.mockResolvedValue(settings());
+  const onDirty = vi.fn();
+  page({ onDirty });
+  fireEvent.click(await waitFor(() => sw(/^Dry run/)));
+  expect(onDirty).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(onDirty).toHaveBeenLastCalledWith(false);
+});
+
+test("clicking a switch's label toggles it", async () => {
+  h.api.getSettings.mockResolvedValue(settings());
+  page();
+  await waitFor(() => sw(/^Dry run/));
+  fireEvent.click(screen.getByText("Dry run"));
+  expect(sw(/^Dry run/).getAttribute("aria-checked")).toBe("true");
+});
