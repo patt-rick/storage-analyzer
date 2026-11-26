@@ -136,11 +136,9 @@ export function SettingsPage({
     setSaving(true);
     setError(null);
     setNotice(null);
-    // Edits typed while saving stay on the form (still unsaved).
-    const sent = form;
     const settle = (next: Settings) => {
       setSaved(next);
-      setForm((f) => (f === sent ? formOf(next) : f));
+      setForm(formOf(next));
       setSaving(false);
     };
     let next = settingsOf(form);
@@ -172,7 +170,8 @@ export function SettingsPage({
 
   return (
     <div className="settings-wrap">
-      <div className="settings">
+      {/* Nothing is editable while a save runs: what it saved is what the form shows after. */}
+      <fieldset className="settings" disabled={saving}>
         <h1 className="page-title">Settings</h1>
         {error && (
           <div className="error" role="alert">
@@ -296,7 +295,7 @@ export function SettingsPage({
             onChange={(e) => setForm({ ...form, remind: e.target.value })}
           />
         </div>
-      </div>
+      </fieldset>
 
       {dirty && (
         <div className="save-bar" role="region" aria-label="Unsaved changes">
@@ -305,7 +304,9 @@ export function SettingsPage({
               ? "You have unsaved changes. Saving waits until the scan or clean finishes."
               : "You have unsaved changes"}
           </span>
-          <button onClick={() => setForm(formOf(saved))}>Discard</button>
+          <button disabled={saving} onClick={() => setForm(formOf(saved))}>
+            Discard
+          </button>
           <button className="primary" disabled={busy || saving} onClick={() => void save()}>
             Save
           </button>

@@ -21,3 +21,4 @@ button.ghost:hover { color: var(--text); border-color: var(--line); }
   background: var(--raised); border-top: 1px solid #1f4a39;
 }
 .save-bar-text { flex: 1; }
+fieldset.settings { border: 0; margin: 0; min-width: 0; }

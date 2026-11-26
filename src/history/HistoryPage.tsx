@@ -14,9 +14,9 @@ const clock = (at: number) =>
 
 function mode(r: Run): string {
   if (r.dryRun) return "dry run";
-  if (r.freed + r.binned === 0 && r.partial === 0) return "nothing removed";
   const binned = r.items.some((e) => e.outcome.status === "recycled" || e.outcome.status === "partlyRecycled");
   const deleted = r.items.some((e) => e.outcome.status === "freed" || e.outcome.status === "partial");
+  if (!binned && !deleted) return "nothing removed";
   return binned && deleted ? "deleted and Recycle Bin" : binned ? "Recycle Bin" : "deleted";
 }
 
@@ -84,7 +84,7 @@ export function HistoryPage({
   // When older lines were left out, the oldest clean listed may be cut short: it isn't listed.
   const runs = useMemo(() => {
     const all = groupRuns(log?.entries ?? []);
-    return log?.truncated ? all.slice(0, -1) : all;
+    return log?.truncated && all.length > 1 ? all.slice(0, -1) : all;
   }, [log]);
   const t = useMemo(() => historyTotals(runs), [runs]);
   const now = Math.floor(Date.now() / 1000);

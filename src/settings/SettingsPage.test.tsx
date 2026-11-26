@@ -181,6 +181,21 @@ test("shown again: re-read unless there are unsaved edits", async () => {
   expect(sw(/^Dry run/).getAttribute("aria-checked")).toBe("true");
 });
 
+test("nothing can be edited or discarded while a save runs", async () => {
+  h.api.getSettings.mockResolvedValue(settings());
+  let finish!: () => void;
+  h.api.setSettings.mockReturnValueOnce(new Promise<void>((r) => (finish = r)));
+  const { onSaved } = page();
+  fireEvent.click(await waitFor(() => sw(/^Dry run/)));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(h.api.setSettings).toHaveBeenCalled());
+  expect(screen.getByLabelText(/Never sweep anything under/).matches(":disabled")).toBe(true);
+  expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(true);
+  finish();
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(screen.getByLabelText(/Never sweep anything under/).matches(":disabled")).toBe(false);
+});
+
 test("the age field can be cleared to type a new number", async () => {
   h.api.getSettings.mockResolvedValue(settings({ ageDays: 30 }));
   const { onSaved } = page();

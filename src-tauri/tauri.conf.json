@@ -33,6 +33,10 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
+    "publisher": "Sweep",
+    "copyright": "Copyright 2026 Sweep contributors",
+    "shortDescription": "Frees the space dev projects can rebuild",
+    "homepage": "https://github.com/patt-rick/storage-analyzer",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

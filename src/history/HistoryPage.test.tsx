@@ -101,6 +101,24 @@ test("a clean that removed nothing doesn't say 'deleted'", async () => {
   expect(row.textContent).not.toContain("deleted");
 });
 
+test("a clean that deleted only empty folders still says 'deleted'", async () => {
+  h.api.getHistory.mockResolvedValue(
+    log([{ at: now, path: "C:\\a\\dist", outcome: { status: "freed", bytes: 0 }, dryRun: false, run: "r" }]),
+  );
+  render(<HistoryPage active rev={0} />);
+  expect((await screen.findByRole("button", { name: /1 item/ })).textContent).toContain("deleted");
+});
+
+test("a truncated log of one huge clean still lists it", async () => {
+  h.api.getHistory.mockResolvedValue(
+    log([{ at: now, path: "C:\\a\\dist", outcome: { status: "freed", bytes: 5 }, dryRun: false, run: "r" }], {
+      truncated: true,
+    }),
+  );
+  render(<HistoryPage active rev={0} />);
+  expect(await screen.findByRole("button", { name: /1 item/ })).toBeTruthy();
+});
+
 test("when older lines were left out, the cut-short oldest clean isn't listed and the page says so", async () => {
   h.api.getHistory.mockResolvedValue(
     log(

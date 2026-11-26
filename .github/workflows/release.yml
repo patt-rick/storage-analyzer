@@ -1,7 +1,7 @@
 name: Release
 
 # Cut a release by pushing a version tag, e.g.:
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v1.0.0 && git push origin v1.0.0
 # Or trigger manually from the Actions tab (workflow_dispatch).
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.1.0)"
+        description: "Tag to release (e.g. v1.0.0)"
         required: true
 
 permissions:
@@ -50,6 +50,6 @@ jobs:
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: "Sweep ${{ github.event.inputs.tag || github.ref_name }}"
-          releaseBody: "Download the installer below. Requires the WebView2 runtime (preinstalled on Windows 10/11)."
+          releaseBody: "Download Sweep_*_x64-setup.exe (or the .msi) below and run it. The installer isn't code-signed: if SmartScreen stops it, choose More info, then Run anyway. WebView2 is installed with it if it's missing. What's new: see CHANGELOG.md."
           releaseDraft: false
           prerelease: false

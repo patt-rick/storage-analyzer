@@ -197,15 +197,15 @@ is in use, prune never deletes through them, and Sweep never counts or follows
 them. Your path and name exclusions apply to caches too. Every check
 runs again just before cleaning.
 
-Deletes are permanent unless Recycle Bin mode is on (see Delete mode). Turn on **Dry run** in
-Settings to see what would be deleted without deleting anything; no cache tool
-runs either.
+Deletes are permanent unless Recycle Bin mode is on (see Delete mode). Turn on
+**Dry run** in Settings to see what would be deleted without deleting anything;
+no cache tool runs either.
 
 Settings are stored in `%APPDATA%\Sweep`.
 
 ## Build from source
 
-Needs Node 20+, Rust (stable) and the Tauri prerequisites for Windows.
+Needs Node 20.19+ or 22.12+, Rust (stable) and the Tauri prerequisites for Windows.
 
     npm install
     npm run tauri dev      # run it
@@ -215,5 +215,6 @@ Tests: `npm test` and `cd src-tauri && cargo test` (needs `git` on PATH).
 
 ## Design
 
-See `docs/superpowers/specs/2026-11-24-sweep-design.md` and the plans in
-`docs/superpowers/plans/`.
+See `docs/superpowers/specs/` (the 1.0 redesign is
+`2026-11-26-sweep-redesign-and-1.0-design.md`) and the plans in
+`docs/superpowers/plans/`. Changes are listed in `CHANGELOG.md`.
