@@ -1,7 +1,7 @@
-import { useId, useRef } from "react";
+import { useCallback, useId, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Candidate, GitBadge } from "../api";
-import type { GroupBy, Row } from "./grouping";
+import { rowTitle, type GroupBy, type Row } from "./grouping";
 import { humanSize, timeAgo } from "../format";
 
 const BADGE: Record<GitBadge, string> = {
@@ -20,12 +20,38 @@ interface Props {
   onToggle: (c: Candidate) => void;
   onToggleGroup: (cands: Candidate[], on: boolean) => void;
   onContextMenu: (c: Candidate, x: number, y: number) => void;
+  /** Group keys whose items are hidden; without it every group is open. */
+  collapsed?: ReadonlySet<string>;
+  onToggleOpen?: (key: string) => void;
+  /** A filter is on: the group checkbox ticks only the items shown. */
+  filtered?: boolean;
 }
 
-export function CandidateList({ rows, groupBy, selection, now, onToggle, onToggleGroup, onContextMenu }: Props) {
+export function CandidateList({
+  rows,
+  groupBy,
+  selection,
+  now,
+  onToggle,
+  onToggleGroup,
+  onContextMenu,
+  collapsed,
+  onToggleOpen,
+  filtered = false,
+}: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
+  // Stable keys, so collapsing a group never hands a row another's DOM.
+  // Prefixed: a project-view group key can equal a candidate id.
+  const getItemKey = useCallback(
+    (i: number) => {
+      const r = rows[i];
+      return r.type === "group" ? `g:${r.group.key}` : `i:${r.candidate.id}`;
+    },
+    [rows],
+  );
   const v = useVirtualizer({
     count: rows.length,
+    getItemKey,
     getScrollElement: () => parentRef.current,
     estimateSize: (i) => (rows[i].type === "group" ? 34 : 44),
     overscan: 8,
@@ -51,6 +77,9 @@ export function CandidateList({ rows, groupBy, selection, now, onToggle, onToggl
             >
               {row.type === "group" ? (
                 <GroupRow
+                  open={!collapsed?.has(row.group.key)}
+                  onToggleOpen={onToggleOpen && (() => onToggleOpen(row.group.key))}
+                  filtered={filtered}
                   label={row.group.label}
                   total={row.group.total}
                   cands={row.group.candidates}
@@ -76,6 +105,9 @@ export function CandidateList({ rows, groupBy, selection, now, onToggle, onToggl
 }
 
 function GroupRow(props: {
+  open: boolean;
+  onToggleOpen?: () => void;
+  filtered: boolean;
   label: string;
   total: number;
   cands: Candidate[];
@@ -84,16 +116,34 @@ function GroupRow(props: {
 }) {
   const eligible = props.cands.filter((c) => c.eligible);
   const all = eligible.length > 0 && eligible.every((c) => props.selection.has(c.id));
+  const ticked = eligible.filter((c) => props.selection.has(c.id));
+  const tickedBytes = ticked.reduce((s, c) => s + (c.size ?? 0), 0);
+  const n = props.cands.length;
   return (
     <div className="group-row">
       <input
         type="checkbox"
-        aria-label={`All in ${props.label}`}
+        aria-label={`${props.filtered ? "All shown in" : "All in"} ${props.label}`}
         checked={all}
         disabled={eligible.length === 0}
         onChange={() => props.onToggleGroup(props.cands, !all)}
       />
-      <span className="item-main">{props.label}</span>
+      {props.onToggleOpen ? (
+        <button className="disclosure" aria-expanded={props.open} onClick={props.onToggleOpen}>
+          <span aria-hidden="true" className="chevron">
+            {props.open ? "▾" : "▸"}
+          </span>
+          <span className="group-label" title={props.label}>
+            {props.label}
+          </span>
+        </button>
+      ) : (
+        <span className="item-main">{props.label}</span>
+      )}
+      <span className="group-meta">
+        {n} {n === 1 ? "item" : "items"}
+        {ticked.length > 0 && ` · ${ticked.length} ticked (${humanSize(tickedBytes)})`}
+      </span>
       <span className="size">{humanSize(props.total)}</span>
     </div>
   );
@@ -108,10 +158,8 @@ function ItemRow(props: {
   onContextMenu: (c: Candidate, x: number, y: number) => void;
 }) {
   const { c } = props;
-  // A cache or Docker row is named by its label; a project folder by
-  // whichever of folder and project the grouping doesn't already show.
   const named = c.kind !== "projectFolder" || props.groupBy === "project";
-  const title = named ? c.folder : c.project;
+  const title = rowTitle(c, props.groupBy);
   const subId = useId();
   // Eligible rows show why they are (not) ticked and any note; ineligible rows lead with the reason.
   const parts = c.eligible ? [c.tickReason, c.note] : [c.reason, c.note];

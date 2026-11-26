@@ -76,3 +76,42 @@ test("Android rows form one group in both views", () => {
   expect(groupCandidates(rows, "kind").map((x) => [x.key, x.label, x.total])).toEqual([[ANDROID_KEY, ANDROID_GROUP, 14]]);
   expect(groupCandidates(rows, "project").map((x) => [x.key, x.total])).toEqual([["Android", 14]]);
 });
+
+test("oldest sort: oldest item and group first, undated last", () => {
+  const list = [
+    cand({ id: "n1", project: "C:\\new", lastTouched: 900, size: 1 }),
+    cand({ id: "o1", project: "C:\\old", lastTouched: 100, size: 1 }),
+    cand({ id: "o2", project: "C:\\old", lastTouched: 50, size: 1 }),
+    cacheCand({ id: "cache:npm", size: 99 }),
+  ];
+  const g = groupCandidates(list, "project", "oldest");
+  expect(g.map((x) => x.key)).toEqual(["C:\\old", "C:\\new", "Global caches"]);
+  expect(g[0].candidates.map((c) => c.id)).toEqual(["o2", "o1"]);
+});
+
+test("name sort uses the name each row shows, numbers in order", () => {
+  const list = [
+    cand({ id: "a", project: "C:\\p10", folder: "dist" }),
+    cand({ id: "b", project: "C:\\p9", folder: "dist" }),
+    cand({ id: "c", project: "C:\\P1", folder: "Build" }),
+  ];
+  expect(groupCandidates(list, "project", "name").map((x) => x.key)).toEqual(["C:\\P1", "C:\\p9", "C:\\p10"]);
+  const byKind = groupCandidates(list, "kind", "name");
+  expect(byKind.map((x) => x.key)).toEqual(["build", "dist"]);
+  expect(byKind[1].candidates.map((c) => c.id)).toEqual(["b", "a"]);
+});
+
+test("ties fall back to size, then id", () => {
+  const list = [
+    cand({ id: "z", lastTouched: 5, size: 1 }),
+    cand({ id: "y", lastTouched: 5, size: 1 }),
+    cand({ id: "x", lastTouched: 5, size: 2 }),
+  ];
+  expect(groupCandidates(list, "project", "oldest")[0].candidates.map((c) => c.id)).toEqual(["x", "y", "z"]);
+});
+
+test("flatten leaves out the items of closed groups", () => {
+  const rows = flatten(groupCandidates(items, "project"), (k) => k !== "C:\\b");
+  expect(rows.filter((r) => r.type === "item")).toHaveLength(3);
+  expect(rows.filter((r) => r.type === "group")).toHaveLength(3);
+});

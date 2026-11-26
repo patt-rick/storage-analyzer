@@ -442,3 +442,155 @@ test("part of an item in the bin is never counted as freed", () => {
     `Moved ${humanSize(1000)} from 1 folder to the Recycle Bin (the space comes back when the bin is emptied); 1 partly moved.`,
   );
 });
+
+describe("finding items", () => {
+  const web = cand({ id: "w", project: "C:\\code\\web", folder: "node_modules", size: 3000 });
+  const webDist = cand({ id: "wd", project: "C:\\code\\web", folder: "dist", size: 100 });
+  const api = cand({ id: "p", project: "C:\\code\\api", folder: "target", size: 2000 });
+  const npm = cacheCand({ id: "cache:npm", folder: "npm cache", size: 500 });
+  // The list's checkboxes, top to bottom.
+  const names = () =>
+    Array.from(document.querySelectorAll(".list input[type=checkbox]")).map((b) => b.getAttribute("aria-label"));
+
+  test("search shows only matching rows, and a group checkbox ticks only those", async () => {
+    fakeScan([web, webDist, api, npm], []);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "target" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "web node" } });
+    expect(names()).toEqual(["All shown in C:\\code\\web", "node_modules"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "All shown in C:\\code\\web" }));
+    expect(h.scan!.setGroup).toHaveBeenCalledWith([web], true);
+  });
+
+  test("Escape clears the search box", async () => {
+    fakeScan([web, api], []);
+    render(<CleanView />);
+    const box = screen.getByRole("searchbox", { name: "Search" });
+    fireEvent.change(box, { target: { value: "web" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect((box as HTMLInputElement).value).toBe("");
+  });
+
+  test("ticked items a filter hides are named, still cleaned, and Show all brings them back", async () => {
+    fakeScan([web, api, npm], ["p", "cache:npm"]);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "target" });
+    fireEvent.click(screen.getByRole("button", { name: "Caches" }));
+    expect(screen.queryByRole("checkbox", { name: "target" })).toBeNull();
+    expect(screen.getByText(/1 ticked item .* not shown: Reclaim still cleans it/)).toBeTruthy();
+    const dialog = await confirm();
+    expect(dialog.textContent).toContain("2 items");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(screen.getByRole("checkbox", { name: "target" })).toBeTruthy();
+    expect(screen.queryByText(/not shown/)).toBeNull();
+  });
+
+  test("Ticked only keeps a row on screen after it is unticked, and warns of rows ticked since", async () => {
+    fakeScan([web, api], ["p"]);
+    const { rerender } = render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "target" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ticked only" }));
+    expect(names()).toEqual(["All shown in C:\\code\\api", "target"]);
+    // Unticked, then web ticked meanwhile (e.g. pre-ticked by a running scan).
+    h.scan = { ...h.scan!, selection: new Set(["w"]) };
+    rerender(<CleanView />);
+    expect(names()).toEqual(["All shown in C:\\code\\api", "target"]);
+    expect(screen.getByText(/1 ticked item .* not shown/)).toBeTruthy();
+  });
+
+  test("a new scan switches Ticked only off", async () => {
+    fakeScan([web, api], ["p"]);
+    const { rerender } = render(<CleanView />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ticked only" }));
+    h.scan = { ...h.scan!, result: { ...(h.scan!.result as object), scanId: "s2" } };
+    rerender(<CleanView />);
+    await waitFor(() =>
+      expect((screen.getByRole("checkbox", { name: "Ticked only" }) as HTMLInputElement).checked).toBe(false),
+    );
+  });
+
+  test("a refused rescan keeps Ticked only on", async () => {
+    fakeScan([web, api], ["p"]);
+    const { rerender } = render(<CleanView />);
+    const only = () => (screen.getByRole("checkbox", { name: "Ticked only" }) as HTMLInputElement).checked;
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ticked only" }));
+    const old = h.scan!;
+    // Rescan shows a new, empty scan; the backend refuses; the old one comes back.
+    h.scan = { ...old, scanning: true, result: { ...(old.result as object), scanId: "s2", candidates: [] } };
+    rerender(<CleanView />);
+    h.scan = old;
+    rerender(<CleanView />);
+    await act(async () => {});
+    expect(only()).toBe(true);
+  });
+
+  test("ticked items in a closed group count as not shown", async () => {
+    fakeScan([web, api], ["w"]);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "node_modules" });
+    expect(screen.queryByText(/not shown/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "C:\\code\\web" }));
+    expect(screen.getByText(/1 ticked item .* not shown/)).toBeTruthy();
+  });
+
+  test("search matches the path", async () => {
+    const deep = cand({ id: "d", project: "C:\\x", folder: "dist", path: "C:\\x\\packages\\ui\\dist" });
+    fakeScan([deep, api], []);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "dist" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "packages/ui" } });
+    expect(names()).toEqual(["All shown in C:\\x", "dist"]);
+  });
+
+  test("a collapsed group hides its rows but still says what is ticked in it", async () => {
+    fakeScan([web, webDist, api], ["w"]);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "dist" });
+    const head = screen.getByRole("button", { name: "C:\\code\\web" });
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("checkbox", { name: "dist" })).toBeNull();
+    expect(screen.getByText(`2 items · 1 ticked (${humanSize(3000)})`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(screen.queryByRole("checkbox", { name: "target" })).toBeNull();
+    // Starting a search opens every group again.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "code" } });
+    expect(screen.getByRole("checkbox", { name: "target" })).toBeTruthy();
+  });
+
+  test("sort by name orders the groups", async () => {
+    fakeScan([web, api], []);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "target" });
+    expect(names()[0]).toBe("All in C:\\code\\web");
+    fireEvent.click(screen.getByRole("button", { name: "Name" }));
+    expect(names()[0]).toBe("All in C:\\code\\api");
+  });
+
+  test("kind chips are offered only for kinds in the scan", async () => {
+    fakeScan([web, npm], []);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "npm cache" });
+    expect(screen.getByRole("button", { name: "Caches" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Docker" })).toBeNull();
+  });
+
+  test("when nothing matches, the list says so and offers to clear the filters", async () => {
+    fakeScan([web], []);
+    render(<CleanView />);
+    await screen.findByRole("checkbox", { name: "node_modules" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "zzz" } });
+    expect(screen.getByText(/No items match/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByRole("checkbox", { name: "node_modules" })).toBeTruthy();
+  });
+
+  test("an empty scan is not blamed on the filters", () => {
+    fakeScan([], []);
+    render(<CleanView />);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "zzz" } });
+    expect(screen.queryByText(/No items match/)).toBeNull();
+  });
+});

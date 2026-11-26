@@ -4,6 +4,8 @@ import { humanSize, timeAgo } from "../format";
 import { CandidateList } from "./CandidateList";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ContextMenu } from "./ContextMenu";
+import { FindBar } from "./FindBar";
+import { filterCandidates, hiddenTicked, isFiltering, kindsPresent, type KindFilter, type SortBy } from "./find";
 import { flatten, groupCandidates, noun, totals, type GroupBy } from "./grouping";
 import { SettingsPanel } from "./SettingsPanel";
 import { SummaryBar } from "./SummaryBar";
@@ -95,6 +97,16 @@ export function CleanView() {
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<KindFilter>("all");
+  // Ticked-only: the ids ticked when it was switched on, so unticking a row keeps it on screen.
+  const [only, setOnly] = useState<ReadonlySet<string> | null>(null);
+  const [sort, setSort] = useState<SortBy>("size");
+  // Collapsed group keys, per grouping (keys survive rescans).
+  const [collapsed, setCollapsed] = useState<Record<GroupBy, ReadonlySet<string>>>({
+    project: new Set(),
+    kind: new Set(),
+  });
 
   useEffect(() => {
     void api.getSettings().then(setSettings, (e) => setError(String(e)));
@@ -102,7 +114,48 @@ export function CleanView() {
 
   const now = Math.floor(Date.now() / 1000);
   const cands = scan.result?.candidates ?? [];
-  const rows = useMemo(() => flatten(groupCandidates(cands, groupBy)), [cands, groupBy]);
+  const filter = useMemo(() => ({ query, kind, only }), [query, kind, only]);
+  const filtering = isFiltering(filter);
+  const shown = useMemo(() => filterCandidates(cands, filter), [cands, filter]);
+  const groups = useMemo(() => groupCandidates(shown, groupBy, sort), [shown, groupBy, sort]);
+  const closed = collapsed[groupBy];
+  const rows = useMemo(() => flatten(groups, (k) => !closed.has(k)), [groups, closed]);
+  // Ticked items not on screen (filtered out, or in a closed group): Reclaim still cleans them.
+  const hidden = useMemo(() => {
+    const onScreen = rows.flatMap((r) => (r.type === "item" ? [r.candidate] : []));
+    const h = hiddenTicked(cands, onScreen, scan.selection);
+    return { count: h.length, bytes: h.reduce((s, c) => s + (c.size ?? 0), 0) };
+  }, [cands, rows, scan.selection]);
+  const kinds = useMemo(() => kindsPresent(cands), [cands]);
+  // A different scan's results drop Ticked-only (its snapshot is of the old
+  // scan). Only once that scan settles: a refused Rescan puts the old one back.
+  const settled = scan.scanning ? null : (scan.result?.scanId ?? null);
+  const lastSettled = useRef(settled);
+  useEffect(() => {
+    if (settled === null || settled === lastSettled.current) return;
+    if (lastSettled.current !== null) setOnly(null);
+    lastSettled.current = settled;
+  }, [settled]);
+  const setClosed = (next: ReadonlySet<string>) => setCollapsed((c) => ({ ...c, [groupBy]: next }));
+  const openAll = () => setClosed(new Set());
+  function changeQuery(q: string) {
+    // A changed search opens every group, so no match sits in a closed one.
+    if (q.trim() && q.trim() !== query.trim()) openAll();
+    setQuery(q);
+  }
+  function changeKind(k: KindFilter) {
+    if (k !== kind) openAll();
+    setKind(k);
+  }
+  function clearFilters() {
+    setQuery("");
+    setKind("all");
+    setOnly(null);
+  }
+  function changeTickedOnly(on: boolean) {
+    if (on) openAll();
+    setOnly(on ? new Set(scan.selection) : null);
+  }
   const t = useMemo(() => totals(cands, scan.selection), [cands, scan.selection]);
   // The backend refuses the whole clean if any id is ineligible.
   const selected = useMemo(
@@ -285,6 +338,22 @@ export function CleanView() {
         {settings?.recycle && !settings.dryRun && <span>Recycle Bin mode: what Sweep deletes can be restored</span>}
       </div>
 
+      <FindBar
+        query={query}
+        onQuery={changeQuery}
+        kind={kind}
+        onKind={changeKind}
+        kinds={kinds}
+        tickedOnly={only !== null}
+        onTickedOnly={changeTickedOnly}
+        sort={sort}
+        onSort={setSort}
+        onExpandAll={openAll}
+        onCollapseAll={() => setClosed(new Set(groups.map((g) => g.key)))}
+        hidden={hidden}
+        onShowAll={clearFilters}
+      />
+
       {shownError && (
         <div className="error" role="alert">
           {shownError}
@@ -312,18 +381,31 @@ export function CleanView() {
         </div>
       )}
 
-      <CandidateList
-        rows={rows}
-        groupBy={groupBy}
-        selection={scan.selection}
-        now={now}
-        onToggle={scan.toggle}
-        onToggleGroup={scan.setGroup}
-        onContextMenu={(c, x, y) => {
-          // Docker rows have no folder to reveal or exclude.
-          if (c.kind !== "docker") setMenu({ c, x, y });
-        }}
-      />
+      {filtering && cands.length > 0 && shown.length === 0 ? (
+        <div className="empty">
+          No items match. <button onClick={clearFilters}>Clear filters</button>
+        </div>
+      ) : (
+        <CandidateList
+          rows={rows}
+          groupBy={groupBy}
+          collapsed={closed}
+          filtered={filtering}
+          onToggleOpen={(k) => {
+            const next = new Set(closed);
+            if (!next.delete(k)) next.add(k);
+            setClosed(next);
+          }}
+          selection={scan.selection}
+          now={now}
+          onToggle={scan.toggle}
+          onToggleGroup={scan.setGroup}
+          onContextMenu={(c, x, y) => {
+            // Docker rows have no folder to reveal or exclude.
+            if (c.kind !== "docker") setMenu({ c, x, y });
+          }}
+        />
+      )}
 
       <div className="footer">
         <span>

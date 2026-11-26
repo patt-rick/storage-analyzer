@@ -1,4 +1,5 @@
 import type { Candidate } from "../api";
+import type { SortBy } from "./find";
 import { selectedBytes } from "./selection";
 
 export type GroupBy = "project" | "kind";
@@ -13,6 +14,39 @@ export interface Group {
 export type Row = { type: "group"; group: Group } | { type: "item"; candidate: Candidate };
 
 const bySizeDesc = (a: Candidate, b: Candidate) => (b.size ?? 0) - (a.size ?? 0);
+const byId = (a: Candidate, b: Candidate) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+/**
+ * A row's name: a cache, Docker or Android row by its label; a project folder
+ * by whichever of folder and project the grouping doesn't already show.
+ */
+export function rowTitle(c: Candidate, by: GroupBy): string {
+  return c.kind !== "projectFolder" || by === "project" ? c.folder : c.project;
+}
+
+/** Oldest first; no date last. */
+function byAge(a: number | null, b: number | null): number {
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  return a - b;
+}
+
+function itemOrder(sort: SortBy, by: GroupBy) {
+  return (a: Candidate, b: Candidate) =>
+    (sort === "oldest"
+      ? byAge(a.lastTouched, b.lastTouched)
+      : sort === "name"
+        ? collator.compare(rowTitle(a, by), rowTitle(b, by))
+        : 0) ||
+    bySizeDesc(a, b) ||
+    byId(a, b);
+}
+
+function oldest(g: Group): number | null {
+  let o: number | null = null;
+  for (const c of g.candidates) if (c.lastTouched != null && (o == null || c.lastTouched < o)) o = c.lastTouched;
+  return o;
+}
 
 export const CACHE_GROUP = "Global caches";
 /** The caches group's key in the kind view (":" can't occur in a folder name). */
@@ -35,7 +69,7 @@ function groupOf(c: Candidate, by: GroupBy): { key: string; label: string } {
   return { key: k, label: k };
 }
 
-export function groupCandidates(cands: Candidate[], by: GroupBy): Group[] {
+export function groupCandidates(cands: Candidate[], by: GroupBy, sort: SortBy = "size"): Group[] {
   const map = new Map<string, Group>();
   for (const c of cands) {
     const { key, label } = groupOf(c, by);
@@ -48,8 +82,13 @@ export function groupCandidates(cands: Candidate[], by: GroupBy): Group[] {
     g.total += c.size ?? 0;
   }
   const groups = [...map.values()];
-  for (const g of groups) g.candidates.sort(bySizeDesc);
-  return groups.sort((a, b) => b.total - a.total);
+  const items = itemOrder(sort, by);
+  for (const g of groups) g.candidates.sort(items);
+  const bySize = (a: Group, b: Group) => b.total - a.total || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  if (sort === "size") return groups.sort(bySize);
+  if (sort === "name") return groups.sort((a, b) => collator.compare(a.label, b.label) || bySize(a, b));
+  const age = new Map(groups.map((g) => [g.key, oldest(g)]));
+  return groups.sort((a, b) => byAge(age.get(a.key)!, age.get(b.key)!) || bySize(a, b));
 }
 
 /** "folder(s)" while every item is a project folder; "item(s)" once caches are in. */
@@ -58,10 +97,12 @@ export function noun(items: Candidate[], n: number = items.length): string {
   return n === 1 ? word : `${word}s`;
 }
 
-export function flatten(groups: Group[]): Row[] {
+/** Header rows, and the items of the groups `isOpen` says are open (all, by default). */
+export function flatten(groups: Group[], isOpen: (key: string) => boolean = () => true): Row[] {
   const rows: Row[] = [];
   for (const group of groups) {
     rows.push({ type: "group", group });
+    if (!isOpen(group.key)) continue;
     for (const candidate of group.candidates) rows.push({ type: "item", candidate });
   }
   return rows;
