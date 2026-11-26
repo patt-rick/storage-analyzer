@@ -5,17 +5,44 @@ A Windows app that finds everything your dev projects can rebuild (`node_modules
 the space back in one click.
 
 It also finds the global caches of npm, pnpm, Yarn, Cargo, Gradle, pip and NuGet
-and cleans them with the tool's own command where there is one.
+and cleans them with the tool's own command where there is one, plus what
+Docker and the Android SDK can give back.
 
-## Clean tab
+## Install
 
-Scan your project folders, review the candidates (sizes count hard links once),
-tick what you want gone and confirm. Safe, clearly-rebuildable items are
-pre-ticked; every other row says why it isn't.
+Download `Sweep_1.0.0_x64-setup.exe` (or the `.msi`) from the
+[latest release](https://github.com/patt-rick/storage-analyzer/releases/latest)
+and run it. The installer isn't code-signed, so Windows SmartScreen may say it
+"protected your PC": choose **More info**, then **Run anyway**. Sweep needs
+Windows 10 or 11 (WebView2 is installed with it if it's missing).
+
+## Pages
+
+Sweep has four pages in its sidebar:
+
+- **Clean**: what can be reclaimed, and the list to clean from (below).
+- **Explore**: browse any drive or folder by size.
+- **History**: every clean Sweep made, what it freed, and what failed.
+- **Settings**: the folders to scan, what never to sweep, Recycle Bin and dry
+  run, starting with Windows and the reminder threshold. Changes are kept
+  while you visit other pages; a bar at the bottom saves or discards them.
+
+## Clean
+
+Add your project folders in Settings, then review what Sweep found (sizes count
+hard links once), tick what you want gone and confirm. Safe,
+clearly-rebuildable items are pre-ticked; every other row says why it isn't.
+The bar under the total splits the space by kind.
+
+To find something, type part of a project, folder or path in the search box,
+pick a kind, or tick **Ticked only** to review what's about to go. Sort by
+size, oldest or name, group by project or kind, and fold groups away. Ticked
+items a filter or a folded group hides are counted in a line under the search
+bar: Reclaim still cleans them, and the confirm dialog lists every one.
 
 ## Global caches
 
-Listed in the Clean tab under **Global caches**, whatever folders you scan. A
+Listed on the Clean page under **Global caches**, whatever folders you scan. A
 cache is listed only if its folder exists. `%LOCALAPPDATA%` and `%USERPROFILE%`
 are the only places looked at; overrides such as `CARGO_HOME` or
 `npm_config_cache` are not followed.
@@ -52,7 +79,7 @@ Sweep deletes it. Caches are cleaned one at a time, after project folders.
 
 ## Docker
 
-When Docker Desktop is running, the Clean tab also lists what Docker can give
+When Docker Desktop is running, the Clean page also lists what Docker can give
 back, read with Docker's own `docker system df`:
 
 - **Dangling images** (no tag, no container) and the **build cache** (the part
@@ -70,7 +97,7 @@ compacted.
 
 ## Android
 
-The Clean tab also lists Android leftovers, none of them ticked to start with:
+The Clean page also lists Android leftovers, none of them ticked to start with:
 
 - **Emulators (AVDs)**, from `ANDROID_AVD_HOME`, else `%ANDROID_USER_HOME%\avd`,
   else `%USERPROFILE%\.android\avd`. An emulator that is running (or left
@@ -85,9 +112,9 @@ first, so an SDK part is never left half-deleted), and an emulator together
 with the `.ini` files that point at it. Android Studio's SDK Manager can
 install images and build-tools again.
 
-## Explore tab
+## Explore
 
-The **Explore** tab is the storage analyzer Sweep grew from. Pick a drive (or
+The **Explore** page is the storage analyzer Sweep grew from. Pick a drive (or
 choose a folder), Scan, then browse: a folder list you can open folders in, a
 treemap (click a folder tile to open it), **Largest files** and **By type**.
 Right-click anything to show it in Explorer. **Exclusions** skips Windows
@@ -96,6 +123,15 @@ system files (on by default) and any names you list (`*` and `?` allowed).
 Explore keeps every file of the scan in memory while the window is open, so a
 whole drive takes a while and needs a few hundred MB. Closing the window stops
 a running scan and frees all of it; Sweep stays small in the tray.
+
+## History
+
+Every item Sweep cleans is logged as it finishes (`%APPDATA%\Sweep\history.jsonl`),
+so even a clean that stopped part way is recorded. The History page groups
+the log into cleans, newest first, with what each freed, what went to the
+Recycle Bin and what failed (open one to see its items and the reasons).
+Dry runs are listed as "would free" and never count as freed. Items still in
+the Recycle Bin are counted apart: Sweep can't tell when the bin is emptied.
 
 ## Tray and reminders
 
@@ -161,16 +197,19 @@ is in use, prune never deletes through them, and Sweep never counts or follows
 them. Your path and name exclusions apply to caches too. Every check
 runs again just before cleaning.
 
-Deletes are permanent (not sent to the Recycle Bin). Turn on **Dry run** in
+Deletes are permanent unless Recycle Bin mode is on (see Delete mode). Turn on **Dry run** in
 Settings to see what would be deleted without deleting anything; no cache tool
 runs either.
 
 Settings are stored in `%APPDATA%\Sweep`.
 
-## Develop
+## Build from source
+
+Needs Node 20+, Rust (stable) and the Tauri prerequisites for Windows.
 
     npm install
-    npm run tauri dev
+    npm run tauri dev      # run it
+    npm run tauri build    # installers in src-tauri/target/release/bundle/
 
 Tests: `npm test` and `cd src-tauri && cargo test` (needs `git` on PATH).
 

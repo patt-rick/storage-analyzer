@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#0f1513"/>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="none" stroke="#1f4a39" stroke-width="16"/>
+  <g transform="translate(44 0)">
+  <!-- handle -->
+  <path d="M742 228 L520 450" stroke="#3ee0a1" stroke-width="72" stroke-linecap="round" fill="none"/>
+  <!-- bristles -->
+  <path d="M470 400 L624 554 C560 690 452 770 286 806 C306 640 366 512 470 400 Z" fill="#3ee0a1"/>
+  <path d="M392 640 L470 718 M346 704 L414 772" stroke="#0f1513" stroke-width="30" stroke-linecap="round" fill="none"/>
+  <!-- sweep motion -->
+  <path d="M206 640 C190 700 198 760 230 812" stroke="#2aa7c9" stroke-width="40" stroke-linecap="round" fill="none"/>
+  <path d="M232 520 C204 572 196 616 202 664" stroke="#2aa7c9" stroke-width="40" stroke-linecap="round" fill="none" opacity="0.55"/>
+  </g>
+</svg>
