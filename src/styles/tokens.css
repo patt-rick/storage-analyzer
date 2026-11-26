@@ -1,0 +1,38 @@
+/* Sweep brand tokens. The flat rule: pages sit on --bg; only floating things
+   (dialogs, menus, the save bar) use --raised. No box inside a box. */
+:root {
+  --bg: #0f1513;
+  --side: #0a0f0d;
+  --raised: #141c19;
+  --row: #18221e;
+  --line: #22302a;
+  --text: #e9f2ee;
+  --muted: #7f948c;
+  --mint: #3ee0a1;
+  --mint-soft: #173028;
+  --on-accent: #05130d;
+  --teal: #2aa7c9;
+  --amber: #e6b450;
+  --violet: #b48cf2;
+  --danger: #f0646a;
+
+  --accent: var(--mint);
+  --ok: var(--mint);
+  --warn: var(--amber);
+
+  --kind-projectFolder: var(--mint);
+  --kind-cache: var(--teal);
+  --kind-docker: var(--amber);
+  --kind-android: var(--violet);
+
+  --r-control: 6px;
+  --r-row: 8px;
+  --r-dialog: 12px;
+  --ease: 150ms ease;
+
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: dark;
+}

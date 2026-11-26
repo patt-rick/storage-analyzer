@@ -1,0 +1,44 @@
+/* ---------- Explore (ported from the storage analyzer) ---------- */
+.explore { flex: 1; display: grid; grid-template-columns: 72px 248px 1fr; min-height: 0; overflow: hidden; }
+.rail { background: var(--bg); display: flex; flex-direction: column; align-items: center; padding: 10px 0 12px; gap: 8px; overflow-y: auto; }
+.rail-spacer { flex: 1; }
+.rail-pill { position: relative; width: 48px; height: 48px; flex: 0 0 auto; border: 0; border-radius: 24px; background: var(--panel); color: var(--muted); font-weight: 600; font-size: 14px; display: flex; align-items: center; justify-content: center; transition: border-radius 0.18s ease, background 0.18s ease, color 0.18s ease; }
+.rail-pill:hover, .rail-pill.active { border-radius: 16px; background: var(--accent); color: #fff; }
+.rail-action:hover, .rail-action.active { background: var(--ok); }
+.explore-side { background: var(--panel); padding: 16px 12px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.target-head { padding: 4px 4px 12px; border-bottom: 1px solid var(--line); }
+.target-name { font-size: 16px; font-weight: 700; word-break: break-all; }
+.target-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.scan-btn { padding: 10px; font-weight: 600; }
+.exclude { background: var(--row); border-radius: 8px; font-size: 13px; }
+.exclude > summary { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; list-style: none; font-weight: 600; color: var(--muted); user-select: none; }
+.exclude > summary::-webkit-details-marker { display: none; }
+.exclude > summary::after { content: "▸"; margin-left: auto; transition: transform 0.15s ease; }
+.exclude[open] > summary::after { transform: rotate(90deg); }
+.exclude-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.exclude-toggle { display: flex; align-items: center; gap: 8px; padding: 4px 12px 8px; cursor: pointer; }
+.exclude-field-label { display: block; padding: 0 12px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.exclude-custom { display: block; width: calc(100% - 24px); margin: 0 12px; font-size: 12px; line-height: 1.5; resize: vertical; }
+.exclude-hint { padding: 6px 12px 12px; font-size: 11px; color: var(--muted); }
+.bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); transition: width 0.1s; }
+.progress-text { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.scan-summary { font-size: 13px; color: var(--muted); line-height: 1.7; background: var(--row); border-radius: 8px; padding: 12px; }
+.scan-summary b { color: var(--text); }
+.explore-content { display: grid; grid-template-rows: auto 1fr 280px auto; min-width: 0; min-height: 0; padding: 12px; gap: 12px; }
+.breadcrumb { font-size: 13px; color: var(--muted); word-break: break-all; min-height: 24px; }
+.crumb { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.crumb:hover { color: var(--text); text-decoration: underline; }
+.tree-panel { overflow: auto; background: var(--panel); border-radius: 8px; min-height: 0; padding: 4px; }
+.row { display: grid; grid-template-columns: 1fr 110px; align-items: center; padding: 7px 12px; position: relative; border-radius: 6px; }
+.row.clickable { cursor: pointer; }
+.row:hover { background: var(--row); }
+.row .name { z-index: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .size { text-align: right; color: var(--muted); z-index: 1; width: auto; }
+.row .fill { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(88, 101, 242, 0.22); border-radius: 6px; }
+.treemap-panel { background: var(--panel); border-radius: 8px; overflow: hidden; min-height: 0; }
+.treemap { width: 100%; height: 100%; display: block; cursor: pointer; }
+.tabs { display: flex; gap: 8px; margin-bottom: 8px; }
+.tabs button { border: 0; background: transparent; color: var(--muted); font-weight: 600; }
+.tabs button.active { background: var(--accent); color: #fff; }
+.tabpane { background: var(--panel); border-radius: 8px; padding: 6px; max-height: 200px; overflow: auto; }

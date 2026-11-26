@@ -76,6 +76,21 @@ export interface CleanItemResult {
   outcome: CleanOutcome;
 }
 
+/** One line of the clean log. `run`: which clean it was part of (absent before 1.0). */
+export interface HistoryEntry {
+  at: number;
+  path: string;
+  outcome: CleanOutcome;
+  dryRun: boolean;
+  run?: string;
+}
+
+/** The clean log, newest first; `skipped`: lines that couldn't be read. */
+export interface HistoryPage {
+  entries: HistoryEntry[];
+  skipped: number;
+}
+
 /** A clean's outcomes, plus notes that didn't stop it (e.g. history not written). */
 export interface CleanResponse {
   results: CleanItemResult[];
@@ -116,6 +131,7 @@ export const api = {
     invoke<CleanResponse>("clean", { scanId, ids, dryRun, recycle }),
   /** Start no further item of the running clean. */
   cleanCancel: () => invoke<void>("clean_cancel"),
+  getHistory: () => invoke<HistoryPage>("get_history"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<void>("set_settings", { settings }),
   reveal: (path: string) => invoke<void>("open_in_explorer", { path }),

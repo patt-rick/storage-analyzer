@@ -128,3 +128,21 @@ export function totals(runs: Run[]): { freed: number; binned: number; cleans: nu
 - [ ] `npm run tauri build` → `src-tauri/target/release/bundle/{nsis,msi}/`. Install the NSIS build, launch, check name/icon in Start menu, tray, toast. Uninstall not required.
 - [ ] Final Opus review of everything since d50ab51; fold in; re-run all checks.
 - [ ] Merge `feat/redesign` into `master` (fast-forward), `git push origin master`, tag `v1.0.0`, push tag, `gh release create v1.0.0 <setup.exe> <msi> --title "Sweep 1.0.0" --notes-file <changelog section>`. If gh lacks permission, report it.
+
+---
+
+## Opus plan review — folded in (supersedes the tasks above where they differ)
+
+1. **Settings Save merges exclusions added elsewhere.** On Save, re-read `getSettings()`; any path/name exclusion present now but not in the page's `saved` snapshot (e.g. "Never sweep this" from the context menu) is unioned into what's saved. Test it.
+2. **Save is disabled while a scan *or* a clean runs** (`busy = scanning || cleaning`), with the reason shown. CleanView's settingsRev reload therefore never hits a live scan.
+3. **Tray "Rescan now"** switches to Clean and scans with the saved settings (unsaved Settings edits stay on that page); still ignored while the confirm dialog is open or busy. The old "ignored while Settings is open" test is replaced by one for this.
+4. **Confirm heading never over-promises the bin:** dry run → "Dry run: check X?"; recycle with nothing that must be deleted → "Move X to the Recycle Bin?" (mint button); recycle with tool-cleaned caches or Docker → "Clean X? Some items are deleted permanently" (red button); otherwise "Delete X permanently?" (red). Tests' `confirm()` regex updated.
+5. `onCleaned()` in `reclaim`'s `finally` and in the attached clean's `ended()`.
+6. **History read is capped:** `get_history` streams the file, returns totals over *all* lines (`freed`, `binned` over non-dry entries) plus the newest 5,000 entries and `truncated: bool`. The page uses the Rust totals for Freed/Bin, and groups only the returned entries.
+7. A final line with no trailing `\n` (being written) is ignored, not counted as skipped.
+8. Items skipped with reason "Stopped by you" are counted as "not started", not in the clean's item count.
+9. Run id = `format!("{:x}-{:x}-{:x}", millis, pid, counter)` with a process-wide `AtomicU64` counter; no uuid crate.
+10. Release: check `gh api repos/patt-rick/storage-analyzer --jq .permissions` (switch account if needed) **before** tagging; create the tag via `gh release create --target master` only once permitted. README links to `patt-rick/storage-analyzer` releases.
+11. Also bump `package-lock.json`; keep bundle targets `["nsis", "msi"]`; run `tauri icon` with `-o src-tauri/icons` and delete generated `android/`/`ios/` folders; set `backgroundColor` to `#0f1513`.
+12. `App.test.tsx` mock grows (`api.getHistory`, `getSettings`, …); CleanView settings tests (load error + Retry, save reloads, cancel doesn't) are ported to SettingsPage/App tests.
+- Minor: Save bar lives inside the Settings `<main>` (not portalled); Clean's `<main>` stays first in the DOM (useModal focus fallback); KindBar sums eligible sizes like `totals.reclaimable`; at least one test checks nav buttons keep accessible names.
